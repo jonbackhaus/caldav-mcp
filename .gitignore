@@ -29,3 +29,4 @@ spike/out/
 
 # Beads / Dolt files (added by bd init)
 *.gate.lock*
+.claude/REFLECTIONS.md
