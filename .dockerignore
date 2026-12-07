@@ -1,0 +1,16 @@
+node_modules
+dist
+data
+.git
+.beads
+.claude
+.agents
+.codex
+.cursor
+.github
+docs
+spike
+.env
+.env.*
+op.env
+*.test.ts
