@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   authenticate,
+  type Client,
   type ClientRegistry,
   filterCalendars,
   hashToken,
@@ -25,6 +26,8 @@ const registryJson = [
 function registry(): ClientRegistry {
   return parseClientRegistry(registryJson);
 }
+
+const client = (i: number) => registry().clients[i] as Client;
 
 describe("parseClientRegistry", () => {
   it("parses valid clients", () => {
@@ -94,13 +97,13 @@ describe("authenticate", () => {
 
 describe("hasScope", () => {
   it("read client has read only", () => {
-    const c = registry().clients[0]!;
+    const c = client(0);
     expect(hasScope(c, "calendar:read")).toBe(true);
     expect(hasScope(c, "calendar:write")).toBe(false);
   });
 
   it("write implies read", () => {
-    const c = registry().clients[1]!;
+    const c = client(1);
     expect(hasScope(c, "calendar:read")).toBe(true);
     expect(hasScope(c, "calendar:write")).toBe(true);
   });
@@ -108,13 +111,13 @@ describe("hasScope", () => {
 
 describe("calendar allowlist", () => {
   it("restricts to listed IDs", () => {
-    const c = registry().clients[0]!;
+    const c = client(0);
     expect(isCalendarAllowed(c, "https://cal.example/a/")).toBe(true);
     expect(isCalendarAllowed(c, "https://cal.example/z/")).toBe(false);
   });
 
   it("allows all when no allowlist is set", () => {
-    expect(isCalendarAllowed(registry().clients[1]!, "anything")).toBe(true);
+    expect(isCalendarAllowed(client(1), "anything")).toBe(true);
   });
 
   it("empty allowlist allows nothing", () => {
@@ -125,12 +128,12 @@ describe("calendar allowlist", () => {
         scopes: ["calendar:read"],
         calendars: [],
       },
-    ]).clients[0]!;
+    ]).clients[0] as Client;
     expect(isCalendarAllowed(c, "x")).toBe(false);
   });
 
   it("filterCalendars hides disallowed calendars", () => {
-    const c = registry().clients[0]!;
+    const c = client(0);
     const cals = [
       { id: "https://cal.example/a/" },
       { id: "https://cal.example/z/" },
