@@ -11,10 +11,11 @@ synthetic fixtures for the test suite.
   on any method other than `PROPFIND`, `REPORT`, `GET`, or `OPTIONS`. The
   wrapper runs before any request leaves the process.
 - **Credentials via 1Password only:**
-  `op run --env-file=spike/.env.op -- pnpm tsx spike/<step>.ts`, where
-  `spike/.env.op` holds only `op://` references (`ICLOUD_APPLE_ID`,
-  `ICLOUD_APP_PASSWORD`). The script exits non-zero if either is empty.
-  Nothing is printed except redacted values.
+  `op run --environment <ID> -- node spike/<step>.ts`, where the 1Password
+  Environment `caldav-mcp` holds `ICLOUD_APPLE_ID` and `ICLOUD_APP_PASSWORD`
+  (find its ID with `op environment list`). The script exits non-zero if either
+  is empty. Nothing is printed except redacted values. Node runs the TypeScript
+  directly, which needs 22.18 or later.
 - **Real data stays local:** raw responses go to `spike/out/` (gitignored).
   Findings in this doc use counts, shapes, and redacted names. Fixtures
   derived from real events are rewritten with synthetic titles, places, and
@@ -38,10 +39,9 @@ Each step is a bead under the spike epic, and each records findings here.
 
 ## What I need from you
 
-1. The 1Password **vault/item** that holds the Apple ID and app-specific
-   password (or let me pick a name and you create the item). It also needs a
-   service account token in the environment where the spike runs (otherwise
-   `op` waits silently for an interactive approval).
+1. The Apple ID and an app-specific password, entered by you in the 1Password
+   Environment `caldav-mcp`. Be at the machine to approve the `op` prompt;
+   attended runs need no service account.
 2. The list of calendars you **expect** to see (S1), which ones are shared to
    you by someone else (S2), and any webcal subscriptions you rely on (S3).
 3. For S4, one throwaway event you're happy for me to ask you to edit.
