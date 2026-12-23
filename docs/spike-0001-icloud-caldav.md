@@ -185,5 +185,8 @@ expanded both ways and compared by UID, start, end and status.
 
 Synthetic fixtures for each case are in `spike/fixtures/`.
 
-**Recommendation (for cm-5v6.3, not decided):** expand in the broker with
-ical.js, as D7 proposes, and don't use `<C:expand>`.
+The user checked the dates of three real series, including their skipped
+occurrences, against Calendar.app: all correct.
+
+**Decision:** expand in the broker with ical.js and don't use `<C:expand>`. See
+ADR-0001 D7.
