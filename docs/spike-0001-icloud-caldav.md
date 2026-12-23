@@ -151,3 +151,39 @@ Calendar.app.
 - The `sync-token` from `PROPFIND` equals the one a full sync returns.
 - Listing all ETags takes about 1 s, against 0.14 s for an incremental
   `sync-collection`, so the ETag diff is only worth it as a fallback.
+
+### S5: recurrence and time zones (2026-12-23)
+
+**Expanding with ical.js is correct. iCloud's `<C:expand>` works but silently
+truncates**, so it can't be relied on. Every event in three calendars was
+expanded both ways and compared by UID, start, end and status.
+
+| Window | Both agree | Only ical.js | Only iCloud |
+|--------|-----------|--------------|-------------|
+| 5 months, across both DST changes | 422 | 0 | 0 |
+| 5.7 years | 4566 | 871 | 0 |
+
+- **The 871 are iCloud's omissions.** It stops at roughly 50 occurrences per
+  series (50 to 52 seen) with no error or marker. All 14 affected series match
+  up to that point and are missing everything after it. A series on two
+  weekdays hits this in about six months.
+- **Moved occurrence:** a second VEVENT in the same resource, with the same UID
+  and a `RECURRENCE-ID` holding the original start. Confirmed with an event
+  moved in Calendar.app, plus 12 older ones.
+- **"Canceled" occurrence: an `EXDATE`, not `STATUS:CANCELLED`.** Deleting one
+  occurrence in Calendar.app leaves no trace except the excluded date, so the
+  broker reports nothing for that day (as D5 says). No canceled override was
+  found in these calendars; that case has only a synthetic fixture.
+- **Time zones need a fallback by name.** Start and end can be in different
+  zones. Expanded responses name a `TZID` without its `VTIMEZONE`, and ical.js
+  then treats the time as floating. Apple also writes names like `GMT-0400`,
+  which are not IANA zones.
+- **Floating and all-day events exist** and must be placed in the reference zone
+  (D6). iCloud does the same; using UTC gave wrong results at window edges.
+- `RDATE` and `RANGE=THISANDFUTURE` did not occur in the two calendars checked
+  for them.
+
+Synthetic fixtures for each case are in `spike/fixtures/`.
+
+**Recommendation (for cm-5v6.3, not decided):** expand in the broker with
+ical.js, as D7 proposes, and don't use `<C:expand>`.

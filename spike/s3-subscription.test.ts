@@ -67,6 +67,19 @@ describe("queryEvents", () => {
     expect(body).toMatch(/time-range[^>]*end="20260401T000000Z"/);
   });
 
+  it("asks for server-side expansion only when told to", async () => {
+    const send = vi.fn<typeof fetch>(async () => multistatus([]));
+    const window = {
+      start: new Date("2026-01-01T00:00:00Z"),
+      end: new Date("2026-04-01T00:00:00Z"),
+    };
+    await queryEvents(URL_SUB, creds, send, window);
+    await queryEvents(URL_SUB, creds, send, window, true);
+    const bodies = send.mock.calls.map((c) => String(c[1]?.body));
+    expect(bodies[0]).not.toContain("expand");
+    expect(bodies[1]).toMatch(/c:expand[^>]*start="20260101T000000Z"/);
+  });
+
   it("fails when the report is refused", async () => {
     await expect(
       queryEvents(
