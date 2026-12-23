@@ -26,7 +26,7 @@ const icalUtc = (d: Date) =>
  * False for the collection itself, which iCloud reports for subscriptions, and
  * for the entry without an href that tsdav makes from an empty multistatus.
  */
-const isMember = (href: string | undefined, url: string) =>
+export const isMember = (href: string | undefined, url: string) =>
   Boolean(href) && new URL(href ?? "", url).pathname !== new URL(url).pathname;
 
 /** Lists the resources in a collection without relying on calendar-query. */

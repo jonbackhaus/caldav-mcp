@@ -127,3 +127,27 @@ requests on a regular calendar returned everything, so the query itself is sound
 
 **Decision:** the broker fetches the feeds of allowlisted subscriptions itself.
 See ADR-0001 D13.
+
+### S4: sync primitives (2026-12-23)
+
+**ctag, `sync-collection` and ETag diff all work**, tested on one owned
+calendar with about 2,150 events and one event edited, then deleted, in
+Calendar.app.
+
+| Step | ctag | `sync-collection` | ETag diff |
+|------|------|-------------------|-----------|
+| Empty token (full sync) | n/a | all 2147 resources, 1.1 s | matches |
+| Returned token, no changes | n/a | 0 changes, 0.14 s | n/a |
+| One event edited | changed | that event with its new ETag, 0.16 s | same event |
+| One event deleted | changed | that event as a `response` with status 404, 0.14 s | same event |
+| Invalid token | n/a | 403 with `<valid-sync-token/>` | n/a |
+
+- **A changed calendar also lists itself** as a 200 entry in the
+  `sync-collection` response. Skip it, or it looks like an extra event.
+- **An invalid token is unambiguous:** on 403 with `valid-sync-token`, drop the
+  token and do a full sync. A malformed token was used; a real token expiring
+  was not observed, nor how long tokens last.
+- The full sync wasn't truncated at this size. Larger calendars are untested.
+- The `sync-token` from `PROPFIND` equals the one a full sync returns.
+- Listing all ETags takes about 1 s, against 0.14 s for an incremental
+  `sync-collection`, so the ETag diff is only worth it as a fallback.
