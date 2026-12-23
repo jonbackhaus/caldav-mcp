@@ -227,6 +227,28 @@ Adding writes is additive, with no architectural change:
 - Recurring-series edits (this instance, this and future, all) need their own
   ADR before write tools ship.
 
+### D13. Webcal subscriptions — **decided 2026-12-23: the broker fetches the feeds**
+
+iCloud lists subscribed calendars but serves none of their events (spike S3).
+Without a separate fetch they would look empty, a silent failure.
+
+**Decided:** the broker downloads the `.ics` feed of each subscription itself.
+
+- **Only allowlisted subscriptions** are fetched. The feed URL comes from
+  iCloud (`cs:source`), so there is no second place to configure it.
+- **iCloud credentials are never sent to a feed's host.** Feed URLs can contain
+  access tokens, so they are secrets: never logged, never in error messages.
+- **Freshness is tracked per feed.** If a feed is down, that calendar is
+  served from the cache as `stale`, not empty, and iCloud calendars are
+  unaffected.
+- Feeds may offer no `ETag` or `Last-Modified` (the one tested doesn't), so a
+  change is detected by comparing content with the previous copy.
+
+Still open: the refresh interval, and whether a failing feed should page
+(D9), both settled with D8. Feed events also have no `etag` or `href` of their
+own, so how they fill those `BrokerEvent` fields (D4) is settled when this is
+built.
+
 ## Consequences
 
 - **Good:** no TCC, signing, or macOS in the calendar path; one place to
@@ -234,6 +256,7 @@ Adding writes is additive, with no architectural change:
 - **Cost:** we own recurrence/timezone correctness. That is the largest risk,
   and the fixture suite in D7 is how we contain it.
 - **Cost:** another long-running service to deploy and monitor.
+- **Cost:** a second, small sync path for webcal feeds (D13).
 - **Accepted risk:** client tokens cross the LAN in cleartext (D11). That is
   tolerable for read-only scopes, and must be revisited before write.
 - **Risk:** iCloud CalDAV behavior (shared and subscribed calendars, sync-token

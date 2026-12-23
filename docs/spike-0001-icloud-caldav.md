@@ -120,10 +120,10 @@ requests on a regular calendar returned everything, so the query itself is sound
   apps apparently fetch the feed themselves.
 - A `getctag` or `sync-token` on a subscription therefore says nothing about
   whether the feed's events changed.
-- Not tested: whether the feed URLs can be fetched directly.
+- **Fetching a feed directly works.** One `GET` of the `cs:source` URL, with no
+  credentials, returned 200 and a valid `text/calendar` body (803 bytes, 2
+  all-day events, 2.0 s). It has no `ETag`, `Last-Modified` or `DTSTAMP`, and
+  suggests a 10-minute refresh (`REFRESH-INTERVAL`).
 
-**Recommendation (for cm-5c2.2, not decided):** the broker fetches the `.ics`
-feed of allowlisted subscriptions, using the URL from `cs:source`. Without
-that, those calendars would look empty rather than unavailable, which is the
-silent failure this project exists to avoid. The fetch needs its own staleness
-tracking, must not send iCloud credentials, and must treat the URL as a secret.
+**Decision:** the broker fetches the feeds of allowlisted subscriptions itself.
+See ADR-0001 D13.
