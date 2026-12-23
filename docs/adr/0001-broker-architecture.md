@@ -168,8 +168,9 @@ own zone.
   iCalendar; expansion happens on read.
 - **Sync loop:** every *N* minutes per calendar, check the `getctag`. If it
   changed, run `sync-collection` (RFC 6578) with the stored sync-token. If the
-  token is rejected, do a full ETag diff (`calendar-query` hrefs+etags, then
-  multiget only what changed). `tsdav` covers all three, and iCloud honors
+  token is rejected, do a full ETag diff (`PROPFIND` hrefs+etags, then
+  multiget only what changed). **Never use `calendar-query` to find out what
+  exists:** iCloud silently leaves events out of it (spike S6). `tsdav` covers all three, and iCloud honors
   all three (spike S4). A rejected token is a 403 with `valid-sync-token`.
 - Recommendation: *N* = 5 minutes, with jitter, exponential backoff on 429/5xx
   and a hard floor of 1 minute. Keep **all** resources (calendars are small).

@@ -190,3 +190,48 @@ occurrences, against Calendar.app: all correct.
 
 **Decision:** expand in the broker with ical.js and don't use `<C:expand>`. See
 ADR-0001 D7.
+
+### S6: completeness, latency and limits (2026-12-23)
+
+**`calendar-query` silently leaves out events; listing and then fetching by
+address does not.** All six event calendars were synced both ways.
+
+| Calendar | Listed | Fetched by `calendar-multiget` | Returned by `calendar-query` |
+|----------|--------|-------------------------------|------------------------------|
+| 1 | 134 | 134 | **133** |
+| 2 | 6 | 6 | 6 |
+| 3 | 3 | 3 | 3 |
+| 4 | 1470 | 1470 | 1470 |
+| 5 | 2147 | 2147 | **1345** |
+| 6 | 2736 | 2736 | 2736 |
+
+- The 803 omitted resources are valid VEVENTs, and the response gives no sign
+  that anything is missing. A `time-range` query over their dates omits them
+  too. The 802 from calendar 5 start in 2006 to 2012 and have no occurrences
+  after September 2026. The cause is unknown: similar events were returned.
+- `PROPFIND` and `sync-collection` agree with each other and are complete. **The
+  broker must not use `calendar-query` to decide what exists.**
+- S5 read its events with `calendar-query`, so its comparison excludes these.
+
+| Operation | Requests | iCloud time | Notes |
+|-----------|----------|-------------|-------|
+| Full sync, everything (16 MB) | 42 | 17 s | 43 s with one request per second; batches of 200 |
+| Check all calendars for changes | 1 | 0.14 s | one `Depth: 1` listing of the home returns every ctag |
+| Incremental `sync-collection`, one calendar | 1 | 0.14 s | |
+
+- **No throttling:** no 429, 503, `Retry-After` or rate-limit header in any
+  step, at up to 70 requests per run and one per second. iCloud's actual limit
+  was deliberately not probed.
+- **Auth failure** is the clean 401 from S0. It was not repeated.
+
+**Recommendation (for cm-5c2.1, not decided):**
+
+- Every 5 minutes, list the home once and run `sync-collection` plus
+  `calendar-multiget` only for calendars whose ctag changed.
+- Once a day, compare a full ETag listing with the cache to catch drift.
+- Keep all events; the whole set is 16 MB.
+- On 429 or 5xx, honor `Retry-After`, otherwise back off exponentially up to 30
+  minutes. On 401, report `auth_failed` and retry only hourly.
+- Refresh webcal feeds every 10 minutes. Give them their own healthchecks.io
+  check that alerts after 6 hours without a successful refresh, so a feed outage
+  is noticed but doesn't look like an iCloud failure.
