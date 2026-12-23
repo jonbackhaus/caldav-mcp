@@ -102,3 +102,28 @@ are there: two regular calendars and one webcal subscription.
   `shared-owner` marks calendars it shares out, and those also expose the
   invitees through `cs:invite`. S2 therefore has no shared-to-me calendar to
   test yet.
+
+### S3: webcal subscriptions (2026-12-23)
+
+**iCloud lists subscriptions but does not serve their events.** The same
+requests on a regular calendar returned everything, so the query itself is sound.
+
+| Request | Subscription A | Subscription B | Regular calendar |
+|---------|----------------|----------------|------------------|
+| `PROPFIND` `Depth: 1`, members | 0 | 0 | 1470 |
+| `calendar-query`, all VEVENTs | 0 | 0 | 1470 (1481 VEVENTs) in 3.0 s |
+| `calendar-query`, next 90 days | 0 | 0 | 9 in 0.2 s |
+
+- For a subscription, `calendar-query` returns only the collection itself, with
+  a 404 for `calendar-data`. That entry must not be counted as an event.
+- iCloud stores the subscription's name and feed URL (`cs:source`). Calendar
+  apps apparently fetch the feed themselves.
+- A `getctag` or `sync-token` on a subscription therefore says nothing about
+  whether the feed's events changed.
+- Not tested: whether the feed URLs can be fetched directly.
+
+**Recommendation (for cm-5c2.2, not decided):** the broker fetches the `.ics`
+feed of allowlisted subscriptions, using the URL from `cs:source`. Without
+that, those calendars would look empty rather than unavailable, which is the
+silent failure this project exists to avoid. The fetch needs its own staleness
+tracking, must not send iCloud credentials, and must treat the URL as a secret.

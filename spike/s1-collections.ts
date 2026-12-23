@@ -57,9 +57,10 @@ export async function listCollections(
   const homePath = new URL(homeUrl).pathname;
   return responses
     .filter((r) => new URL(r.href ?? "", homeUrl).pathname !== homePath)
-    .map(({ props = {} }) => {
+    .map(({ href, props = {} }) => {
       const owner = accountId(props.owner?.href);
       return {
+        url: new URL(href ?? "", homeUrl).href,
         name: String(props.displayname ?? "(none)"),
         types: elementNames(props.resourcetype),
         components: asArray(props.supportedCalendarComponentSet?.comp).map(
@@ -87,6 +88,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const { homeUrl } = await discover(creds, send);
     const collections = await listCollections(homeUrl, creds, send);
     print(`${collections.length} collections`);
-    for (const c of collections) print(JSON.stringify(c));
+    for (const { url: _, ...c } of collections) print(JSON.stringify(c));
   });
 }
