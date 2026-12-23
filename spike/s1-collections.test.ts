@@ -60,6 +60,7 @@ describe("listCollections", () => {
   it("describes an owned calendar", async () => {
     const [own] = await listCollections(HOME, creds, send);
     expect(own).toEqual({
+      url: `${HOME}own/`,
       name: "Own",
       types: ["collection", "calendar"],
       components: ["VEVENT"],
