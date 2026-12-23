@@ -52,15 +52,19 @@ export async function queryEvents(
   creds: Credentials,
   send: typeof fetch,
   range?: { start: Date; end: Date },
+  /** Ask the server to expand recurring events within the range. */
+  expand = false,
 ): Promise<EventResource[]> {
-  const timeRange = range && {
-    "time-range": {
-      _attributes: { start: icalUtc(range.start), end: icalUtc(range.end) },
-    },
+  const bounds = range && {
+    _attributes: { start: icalUtc(range.start), end: icalUtc(range.end) },
   };
+  const timeRange = bounds && { "time-range": bounds };
   const responses = await calendarQuery({
     url,
-    props: { "d:getetag": {}, "c:calendar-data": {} },
+    props: {
+      "d:getetag": {},
+      "c:calendar-data": expand && bounds ? { "c:expand": bounds } : {},
+    },
     filters: {
       "comp-filter": {
         _attributes: { name: "VCALENDAR" },
