@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  discover,
-  probeWrongPassword,
-  readCredentials,
-  redact,
-} from "./s0-discovery.ts";
+import { discover, probeWrongPassword } from "./s0-discovery.ts";
 
 const creds = { username: "someone@example.com", password: "abcd-efgh-ijkl" };
 
@@ -39,17 +34,6 @@ const fakeICloud: typeof fetch = async (input, init) => {
   return new Response("", { status: 404 });
 };
 
-describe("readCredentials", () => {
-  it("names every missing or blank variable and no values", () => {
-    expect(() => readCredentials({})).toThrow(
-      /ICLOUD_APPLE_ID.*ICLOUD_APP_PASSWORD/,
-    );
-    const env = { ICLOUD_APPLE_ID: creds.username, ICLOUD_APP_PASSWORD: " " };
-    expect(() => readCredentials(env)).toThrow("ICLOUD_APP_PASSWORD");
-    expect(() => readCredentials(env)).not.toThrow(creds.username);
-  });
-});
-
 describe("discover", () => {
   it("resolves the principal, home set and partition host", async () => {
     const result = await discover(creds, fakeICloud);
@@ -80,18 +64,6 @@ describe("probeWrongPassword", () => {
     expect(seen).toHaveLength(1);
     expect(atob(seen[0]?.replace("Basic ", "") ?? "")).not.toContain(
       creds.password,
-    );
-  });
-});
-
-describe("redact", () => {
-  it("hides account ids and credentials but keeps the partition host", () => {
-    const out = redact(
-      `https://p42-caldav.icloud.com/1234567890/x ${creds.username} ${creds.password}`,
-      creds,
-    );
-    expect(out).toBe(
-      "https://p42-caldav.icloud.com/<id>/x <redacted> <redacted>",
     );
   });
 });

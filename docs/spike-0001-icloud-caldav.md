@@ -73,3 +73,32 @@ the calendar home through tsdav `createAccount`.
   X-MobileMe-AuthToken realm="MMCalDav"`, no `Retry-After`. One attempt only;
   behavior after repeated failures is untested.
 - **Latency:** 86 to 777 ms per request, four requests in total. No 429s.
+
+### S1: collections (2026-12-23)
+
+**Works.** One `PROPFIND` with `Depth: 1` on the calendar home (233 ms) returns
+16 collections besides the home itself. All three calendars the user expects
+are there: two regular calendars and one webcal subscription.
+
+| Kind | Count | `resourcetype` | Components |
+|------|-------|----------------|------------|
+| Event calendars | 6 | `calendar` (2 also `shared-owner`) | VEVENT |
+| Reminders lists | 4 | `calendar` (1 also `shared-owner`) | VTODO |
+| Webcal subscriptions | 3 | `subscribed`, **without** `calendar` | VEVENT |
+| Scheduling inbox, outbox, notifications | 3 | `schedule-inbox`, `schedule-outbox`, `notification` | mixed |
+
+- **Subscriptions are visible**, with a `cs:source` href and read-only event
+  privileges. tsdav's `fetchCalendars` drops them because they lack the
+  `calendar` resource type, so the broker needs its own listing. Whether iCloud
+  serves their events is for S3. Treat `cs:source` as a secret: feed URLs can
+  contain access tokens.
+- **Filter on type and component:** keep `calendar` or `subscribed` collections
+  that support VEVENT. Component alone would let the scheduling inbox and
+  outbox through.
+- **Sync properties:** every event calendar and subscription returns `getctag`
+  and `sync-token`, and advertises the `sync-collection`, `calendar-query` and
+  `calendar-multiget` reports.
+- **Nothing is shared *to* this account.** Every collection is owned by it;
+  `shared-owner` marks calendars it shares out, and those also expose the
+  invitees through `cs:invite`. S2 therefore has no shared-to-me calendar to
+  test yet.
