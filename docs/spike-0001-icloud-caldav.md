@@ -41,7 +41,10 @@ Each step is a bead under the spike epic, and each records findings here.
 
 1. The Apple ID and an app-specific password, entered by you in the 1Password
    Environment `caldav-mcp`. Be at the machine to approve the `op` prompt;
-   attended runs need no service account.
+   attended runs need no service account. For runs without the prompt, use a
+   service account that can read only this Environment, with its token in the
+   macOS Keychain, and set it per command:
+   `OP_SERVICE_ACCOUNT_TOKEN=$(security find-generic-password -s caldav-mcp-op-token -w)`.
 2. The list of calendars you **expect** to see (S1), which ones are shared to
    you by someone else (S2), and any webcal subscriptions you rely on (S3).
 3. For S4, one throwaway event you're happy for me to ask you to edit.
@@ -50,4 +53,23 @@ Each step is a bead under the spike epic, and each records findings here.
 
 ## Findings
 
-_To be filled in per step._
+### S0: auth and discovery (2026-12-23)
+
+**Works.** Basic auth with an app-specific password resolves the principal and
+the calendar home through tsdav `createAccount`.
+
+| Request | Result |
+|---------|--------|
+| `PROPFIND caldav.icloud.com/.well-known/caldav` | 207, no redirect |
+| `GET caldav.icloud.com/.well-known/caldav` | 400, empty body (tsdav's fallback; harmless) |
+| `PROPFIND caldav.icloud.com/` | 207, `current-user-principal` = `/<id>/principal/` |
+| `PROPFIND caldav.icloud.com/<id>/principal/` | 207, `calendar-home-set` = `https://pNN-caldav.icloud.com/<id>/calendars/` |
+| `PROPFIND caldav.icloud.com/` with a wrong password | 401, empty body |
+
+- **No HTTP redirects.** The partition host appears only as an absolute URL in
+  `calendar-home-set`, so the client must send credentials to
+  `*.icloud.com`, not just to `caldav.icloud.com`.
+- **The 401 is clean:** `WWW-Authenticate: Basic realm="MMCalDav",
+  X-MobileMe-AuthToken realm="MMCalDav"`, no `Retry-After`. One attempt only;
+  behavior after repeated failures is untested.
+- **Latency:** 86 to 777 ms per request, four requests in total. No 429s.
