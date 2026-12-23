@@ -144,15 +144,17 @@ converted using their own VTIMEZONE (registered with ical.js per resource),
 falling back to the IANA database by TZID. Output offsets are in the event's
 own zone.
 
-### D7. Recurrence — **[spike]** client-side expansion
+### D7. Recurrence — **decided 2026-12-23: client-side expansion**
 
 - Expand **in the broker** with `ical.js`: RRULE/RDATE, EXDATE, and
   RECURRENCE-ID overrides (moved instances, per-instance status changes such as
   a canceled occurrence), honoring each resource's VTIMEZONE.
-- We don't rely on CalDAV `<C:expand>`. iCloud support for it is unverified and
-  reported to be inconsistent. The spike will compare it against our own
-  expansion, but the cache stores **raw resources** and expands at query time
-  either way, so arbitrary windows work with no re-sync.
+- We don't use CalDAV `<C:expand>`. iCloud supports it but silently stops at
+  about 50 occurrences per series (spike S5); up to that point it agreed with
+  ical.js on every occurrence compared. The cache stores **raw resources** and
+  expands at query time, so arbitrary windows work with no re-sync.
+- A `TZID` without a usable VTIMEZONE is resolved by name, including Apple's
+  `GMT-0400` style names, which are not IANA zones.
 - Correctness is pinned by a fixture suite (synthetic `.ics`) covering weekly
   with EXDATE, moved instance, canceled instance, `THISANDFUTURE` splits, DST
   transitions, all-day multi-day, floating times, and `UNTIL`/`COUNT`.
