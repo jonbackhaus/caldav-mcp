@@ -4,7 +4,7 @@
  *
  * Log entries and recorded errors hold no id, name or URL.
  */
-import type { Cache, CachedCalendar } from "../cache/cache.js";
+import type { Cache, CachedCalendar, SyncBatch } from "../cache/cache.js";
 import {
   type CalDavClient,
   CalDavError,
@@ -45,11 +45,7 @@ export interface SyncOptions {
 }
 
 /** What applySync records once the resources are stored. */
-interface Covers {
-  syncToken: string | undefined;
-  ctag: string | undefined;
-  syncedAt: number | undefined;
-}
+type Covers = Pick<SyncBatch, "syncToken" | "ctag" | "syncedAt">;
 
 /** Only CalDavError messages are known to be free of ids and URLs. */
 function describe(error: unknown): string {
