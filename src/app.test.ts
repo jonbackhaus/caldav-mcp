@@ -346,6 +346,23 @@ describe("startApp wiring", () => {
     expect(found.events).toHaveLength(1);
   });
 
+  it("answers stale when a check cannot write to the cache", async () => {
+    fakeClock();
+    const app = await start({ syncMode: "manual" });
+    expect(await listEvents(app)).toMatchObject({ stale: false });
+    // Holds the write lock, so that every write fails but reads still work.
+    const other = new DatabaseSync(join(dir, "data", "cache.db"));
+    try {
+      other.exec("BEGIN IMMEDIATE");
+      await vi.advanceTimersByTimeAsync(HOUR / 30);
+      const found = await listEvents(app);
+      expect(found.stale).toBe(true);
+      expect(found.events).toHaveLength(1);
+    } finally {
+      other.close();
+    }
+  });
+
   it("limits the window to maxWindowDays", async () => {
     const result = await callListEvents(await start({ maxWindowDays: 2 }));
     expect(result).toMatchObject({

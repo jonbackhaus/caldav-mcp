@@ -125,6 +125,7 @@ async function listen(
     mode,
     now: () => NOW,
     referenceZone: "America/New_York",
+    syncFailureUnrecorded: () => false,
     ...options,
   });
   await serve((client) =>

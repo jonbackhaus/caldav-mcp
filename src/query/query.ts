@@ -65,6 +65,8 @@ export interface QueryOptions {
   /** Where all-day and floating events are placed (D6). */
   referenceZone: string;
   mode: "auto" | "manual";
+  /** True if a sync failed and the cache could not be told (D8). */
+  syncFailureUnrecorded: () => boolean;
   maxWindowDays?: number;
   now?: () => number;
 }
@@ -91,6 +93,7 @@ export function createQuery({
   cache,
   referenceZone,
   mode,
+  syncFailureUnrecorded,
   maxWindowDays = 366,
   now = Date.now,
 }: QueryOptions) {
@@ -161,6 +164,7 @@ export function createQuery({
 
   function isStale(c: CachedCalendar, at: number): boolean {
     if (c.lastError !== undefined) return true;
+    if (c.kind === "calendar" && syncFailureUnrecorded()) return true;
     // Feeds are not fetched yet, so a new subscription is only warned about.
     if (c.lastSyncedAt === undefined) return c.kind !== "subscription";
     return mode === "auto" && at - c.lastSyncedAt > STALE_AFTER_MS;
@@ -224,7 +228,8 @@ export function createQuery({
     const visible = visibleTo(calendars, allowedCalendars);
     const selected = select(visible, request);
     const resources = cache.resources(selected.map((c) => c.id));
-    const at = now();
+    // Now, not after the turns below, in which a sync can change the answer.
+    const current = freshness(selected, visible, now());
     forget(calendars, selected, resources);
 
     const names = new Map(selected.map((c) => [c.id, c.name]));
@@ -273,7 +278,7 @@ export function createQuery({
 
     return {
       events: found.map((f) => f.event),
-      ...freshness(selected, visible, at),
+      ...current,
       warnings,
     };
   }

@@ -225,7 +225,8 @@ own zone.
     of the last check use the cache, and simultaneous queries share one check.
     The initial full sync (about 45 s) still runs at startup, and the daily
     reconcile runs with the first query after it falls due. If the check
-    fails, the query is answered from the cache with `stale: true`.
+    fails, the query is answered from the cache with `stale: true`, also when
+    the failure can't be written to the cache, as on a full disk (2026-12-24).
 - **Backoff:** on 429 or 5xx, honor `Retry-After`; otherwise back off
   exponentially up to 30 minutes. Never check more than once a minute. A
   calendar that fails on its own backs off alone while the others keep syncing;

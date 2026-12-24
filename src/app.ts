@@ -94,6 +94,7 @@ export async function startApp(
   const query = createQuery({
     cache,
     mode,
+    syncFailureUnrecorded: sync.failureUnrecorded,
     referenceZone: config.referenceZone,
     maxWindowDays: config.maxWindowDays,
   });
