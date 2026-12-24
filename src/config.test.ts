@@ -54,6 +54,38 @@ describe("loadConfig", () => {
     }
   });
 
+  it.each([
+    "http://hc-ping.com/Synthetic-secret",
+    "hc-ping.com/Synthetic-secret",
+    "https://user:Synthetic-secret@hc-ping.com/x",
+    "https://",
+  ])("rejects HEALTHCHECK_PING_URL %s, quoting none of it", (url) => {
+    const load = () => loadConfig({ ...valid, HEALTHCHECK_PING_URL: url });
+    expect(load).toThrow(ConfigError);
+    expect(load).toThrow("HEALTHCHECK_PING_URL");
+    expect(load).not.toThrow("Synthetic-secret");
+  });
+
+  it.each(["", "   "])(
+    "rejects HEALTHCHECK_PING_URL set to '%s', which is not the same as unset",
+    (url) => {
+      const load = () => loadConfig({ ...valid, HEALTHCHECK_PING_URL: url });
+      expect(load).toThrow(ConfigError);
+      expect(load).toThrow("HEALTHCHECK_PING_URL is set but empty");
+    },
+  );
+
+  it.each(["0x23E7", "9.191e3", "+9191", "9191.0", "0b11", "0", "65536"])(
+    "rejects PORT %s",
+    (port) => {
+      expect(() => loadConfig({ ...valid, PORT: port })).toThrow("PORT");
+    },
+  );
+
+  it("trims the blanks around PORT", () => {
+    expect(loadConfig({ ...valid, PORT: " 9191 " }).port).toBe(9191);
+  });
+
   it("rejects an invalid PORT", () => {
     expect(() => loadConfig({ ...valid, PORT: "nope" })).toThrow("PORT");
     expect(() => loadConfig({ ...valid, PORT: "99999" })).toThrow("PORT");

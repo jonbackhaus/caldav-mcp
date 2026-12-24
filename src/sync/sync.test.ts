@@ -717,6 +717,78 @@ async function expectWait(
   expect(server.client.listCalendars).toHaveBeenCalledTimes(before + 1);
 }
 
+describe("a listing without a calendar", () => {
+  it.each([
+    ["nothing", []],
+    ["only subscriptions", ["sub"]],
+  ])("that names %s fails the pass and keeps the cache", async (_, names) => {
+    const server = fakeICloud("work", "home");
+    server.put("work", "a");
+    const passes: unknown[] = [];
+    const sync = createSync({
+      client: server.client,
+      cache,
+      mode: "manual",
+      onPass: (r) => passes.push(r),
+    });
+    await sync.check();
+    const synced = sync.status().lastSuccessfulSyncAt;
+    const before = cache.calendars();
+    const etags = cache.etags(id("work"));
+
+    const list = server.client.listCalendars.getMockImplementation();
+    const other = fakeICloud(...names);
+    server.client.listCalendars.mockImplementation(
+      other.client.listCalendars.getMockImplementation() as NonNullable<
+        typeof list
+      >,
+    );
+    await vi.advanceTimersByTimeAsync(HOUR);
+    await sync.check();
+
+    expect(sync.status()).toMatchObject({
+      state: "error",
+      lastSuccessfulSyncAt: synced,
+    });
+    expect(passes.at(-1)).toEqual({
+      succeeded: false,
+      loggedIn: true,
+      authFailed: false,
+    });
+    const after = cache.calendars();
+    expect(after).toEqual(
+      before.map((c) => ({ ...c, lastError: expect.any(String) })),
+    );
+    expect(after[0]?.lastError).not.toContain(ACCOUNT);
+    expect(after[0]?.lastError).not.toContain("://");
+    expect(cache.etags(id("work"))).toEqual(etags);
+    // The normal backoff: a minute, then two.
+    await expectWait(server, sync, MINUTE);
+    await expectWait(server, sync, 2 * MINUTE);
+  });
+
+  it("clears auth_failed, as the login worked", async () => {
+    const server = fakeICloud();
+    server.client.listCalendars.mockRejectedValueOnce(httpError(401));
+    const sync = createSync({ client: server.client, cache, mode: "manual" });
+    await sync.check();
+    await vi.advanceTimersByTimeAsync(2 * HOUR);
+    await sync.check();
+    expect(sync.status().state).toBe("error");
+  });
+
+  it("still removes one calendar missing from a listing", async () => {
+    const server = fakeICloud("work", "home");
+    const sync = createSync({ client: server.client, cache, mode: "manual" });
+    await sync.check();
+    server.calendars.delete("home");
+    await vi.advanceTimersByTimeAsync(HOUR);
+    await sync.check();
+    expect(cache.calendars().map((c) => c.id)).toEqual([id("work")]);
+    expect(sync.status().state).toBe("ok");
+  });
+});
+
 describe("backoff", () => {
   it("doubles up to 30 minutes and is reset by success", async () => {
     const { server, sync } = await synced();
@@ -961,5 +1033,85 @@ describe("stop", () => {
     fail(offline());
     await Promise.all([check, stopped]);
     expect(logged).toEqual([]);
+  });
+});
+
+describe("onPass", () => {
+  const run = async (server: ReturnType<typeof fakeICloud>) => {
+    const passed = vi.fn();
+    const sync = createSync({
+      client: server.client,
+      cache,
+      mode: "manual",
+      onPass: passed,
+    });
+    await sync.check();
+    return { sync, passed };
+  };
+  const result = (
+    succeeded: boolean,
+    loggedIn: boolean,
+    authFailed = false,
+  ) => ({
+    succeeded,
+    loggedIn,
+    authFailed,
+  });
+
+  it("tells whether the login worked and every calendar did", async () => {
+    const server = fakeICloud("a");
+    expect((await run(server)).passed).toHaveBeenCalledExactlyOnceWith(
+      result(true, true),
+    );
+  });
+
+  it.each([
+    ["offline", offline(), result(false, false)],
+    ["rejected", httpError(401), result(false, false, true)],
+  ])("is called after a pass that was %s", async (_, error, want) => {
+    const server = fakeICloud("a");
+    server.client.listCalendars.mockRejectedValueOnce(error);
+    expect((await run(server)).passed).toHaveBeenCalledExactlyOnceWith(want);
+  });
+
+  it("is told of a calendar that failed on its own", async () => {
+    const server = fakeICloud("a");
+    server.client.listEtags.mockRejectedValueOnce(entryError(500));
+    expect((await run(server)).passed).toHaveBeenCalledExactlyOnceWith(
+      result(false, true),
+    );
+  });
+
+  it("is not called once stop() has been", async () => {
+    const server = fakeICloud("a");
+    const passed = vi.fn();
+    const sync = createSync({
+      client: server.client,
+      cache,
+      mode: "manual",
+      onPass: passed,
+    });
+    const check = sync.check();
+    await sync.stop();
+    await check;
+    expect(passed).not.toHaveBeenCalled();
+  });
+
+  it("cannot disturb the sync by throwing", async () => {
+    const server = fakeICloud("a");
+    const sync = createSync({
+      client: server.client,
+      cache,
+      mode: "auto",
+      onPass: () => {
+        throw new Error("synthetic");
+      },
+    });
+    sync.start();
+    await expect(sync.check()).resolves.toBeUndefined();
+    expect(sync.status().state).toBe("ok");
+    await later(6 * MINUTE);
+    expect(server.client.listCalendars).toHaveBeenCalledTimes(2);
+    await sync.stop();
   });
 });

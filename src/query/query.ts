@@ -72,7 +72,7 @@ export interface QueryOptions {
 const DAY = 86_400_000;
 const iso = (at: number) => new Date(at).toISOString();
 /** In auto mode, a calendar synced longer ago than this is stale (D9). */
-const STALE_AFTER_MS = 30 * 60_000;
+export const STALE_AFTER_MS = 30 * 60_000;
 /** How long to work before letting the event loop have a turn. */
 const SLICE_MS = 40;
 

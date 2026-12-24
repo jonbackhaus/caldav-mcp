@@ -141,7 +141,19 @@ async function listen(
 const log = (e: LogEntry) => void logs.push(e);
 
 async function serve(mcpServer: HttpOptions["mcpServer"]): Promise<void> {
-  server = createHttpServer({ registry, log, mcpServer });
+  server = createHttpServer({
+    registry,
+    log,
+    mcpServer,
+    health: () => ({
+      code: 503,
+      body: {
+        status: "starting",
+        lastSuccessfulSyncAt: null,
+        ageSeconds: null,
+      },
+    }),
+  });
   await new Promise<void>((r) => server?.listen(0, "127.0.0.1", r));
   const { port } = server.address() as AddressInfo;
   url = new URL(`http://127.0.0.1:${port}/mcp`);
@@ -248,9 +260,12 @@ describe("HTTP", () => {
     expect(res.headers.get("allow")).toBe("POST");
   });
 
-  it.each(["/", "/mcp/x", "/health", "//"])("answers 404 to %s", async (p) => {
-    expect((await fetch(`${url.origin}${p}`)).status).toBe(404);
-  });
+  it.each(["/", "/mcp/x", "/health/x", "//"])(
+    "answers 404 to %s",
+    async (p) => {
+      expect((await fetch(`${url.origin}${p}`)).status).toBe(404);
+    },
+  );
 
   it("answers a bad body without quoting it, and lives on", async () => {
     for (const body of ['{"Synthetic-secret', "null", '"Synthetic-secret"']) {
