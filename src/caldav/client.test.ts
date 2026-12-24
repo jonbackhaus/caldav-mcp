@@ -591,6 +591,22 @@ describe("failures", () => {
     }
   });
 
+  it("marks a status that came from the HTTP response itself", async () => {
+    const { client } = setup(new Response("", { status: 401 }));
+    expect(await failure(client.listEtags(CAL))).toMatchObject({
+      status: 401,
+      fromHttp: true,
+    });
+  });
+
+  it("does not mark the status of one entry inside a 207", async () => {
+    const { client } = setup(xml(self + bare(`${SELF}a.ics`, "401 No")));
+    expect(await failure(client.listEtags(CAL))).toMatchObject({
+      status: 401,
+      fromHttp: false,
+    });
+  });
+
   it("works again after a 429", async () => {
     const { client } = setup(new Response("", { status: 429 }), xml(self));
     await failure(client.listEtags(CAL));

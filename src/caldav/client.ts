@@ -31,6 +31,8 @@ export class CalDavError extends Error {
     readonly retryAfterMs?: number,
     /** The server's error body named the valid-sync-token precondition. */
     readonly invalidSyncToken = false,
+    /** `status` is the HTTP response's own, not that of an entry in a 207. */
+    readonly fromHttp = false,
   ) {
     super(message);
   }
@@ -115,6 +117,7 @@ function requireMultistatus(send: typeof fetch): typeof fetch {
         res.status,
         retryAfterMs(res.headers.get("retry-after")),
         INVALID_SYNC_TOKEN.test(body),
+        true,
       );
     }
     if (!COMPLETE_MULTISTATUS.test(body)) {

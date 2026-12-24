@@ -1,0 +1,341 @@
+/**
+ * Keeps the cache current with iCloud (ADR-0001 D8). Subscriptions are listed
+ * but not synced: their events come from their feeds (D13).
+ *
+ * Log entries and recorded errors hold no id, name or URL.
+ */
+import type { Cache, CachedCalendar } from "../cache/cache.js";
+import {
+  type CalDavClient,
+  CalDavError,
+  type CalendarInfo,
+  type ResourceRef,
+} from "../caldav/client.js";
+import { eventUid } from "./uid.js";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+/** Auto mode's schedule, give or take half of JITTER. */
+const INTERVAL = 5 * MINUTE;
+const JITTER = MINUTE;
+/** Never check more often than this. */
+const FLOOR = MINUTE;
+const MAX_BACKOFF = 30 * MINUTE;
+
+export interface SyncStatus {
+  state: "starting" | "ok" | "error" | "auth_failed";
+  /** The last check in which every calendar succeeded. */
+  lastSuccessfulSyncAt: number | undefined;
+  /**
+   * When a calendar was last reconciled, and how many differences the latest
+   * reconcile of each calendar found.
+   */
+  lastReconcile: { at: number; differences: number } | undefined;
+}
+
+export interface SyncOptions {
+  client: CalDavClient;
+  cache: Cache;
+  /** `auto` checks on a schedule; `manual` only when check() is called. */
+  mode: "auto" | "manual";
+  now?: () => number;
+  random?: () => number;
+  log?: (entry: Record<string, string | number>) => void;
+}
+
+/** What applySync records once the resources are stored. */
+interface Covers {
+  syncToken: string | undefined;
+  ctag: string | undefined;
+  syncedAt: number | undefined;
+}
+
+/** Only CalDavError messages are known to be free of ids and URLs. */
+function describe(error: unknown): string {
+  if (error instanceof CalDavError) return error.message;
+  return `sync failed: ${error instanceof Error ? error.name : "unknown error"}`;
+}
+
+/** True if the next calendar would fail the same way. */
+function endsPass(error: unknown): boolean {
+  if (!(error instanceof CalDavError)) return false;
+  const { status, fromHttp } = error;
+  if (status === undefined) return true; // no response
+  return fromHttp && (status === 401 || status === 429 || status >= 500);
+}
+
+export function createSync({
+  client,
+  cache,
+  mode,
+  now = Date.now,
+  random = Math.random,
+  log = () => {},
+}: SyncOptions) {
+  let home: string | undefined;
+  let running: Promise<void> | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  let started = false;
+  let stopped = false;
+  let lastStart: number | undefined;
+  /** Set by a failure that ended a pass. */
+  let backoff: { since: number; ms: number } | undefined;
+  let failures = 0;
+  let outcome: "starting" | "ok" | "error" = "starting";
+  let authFailed = false;
+  let lastSuccessfulSyncAt: number | undefined;
+  /** By calendar id. Kept in memory, so every start reconciles. */
+  const reconciled = new Map<string, { at: number; differences: number }>();
+
+  /** False also when the clock was set back, so that can't stall the sync. */
+  const within = (since: number, ms: number) => {
+    const passed = now() - since;
+    return passed >= 0 && passed < ms;
+  };
+
+  /** A request's answer, unless stop() was called while it was pending. */
+  async function live<T>(request: Promise<T>): Promise<T> {
+    const answer = await request;
+    if (stopped) throw new Error("sync stopped");
+    return answer;
+  }
+
+  /** The stored hrefs of a calendar that `present` doesn't hold. */
+  const absent = (id: string, present: Set<string>) =>
+    cache
+      .etags(id)
+      .map((r) => r.href)
+      .filter((href) => !present.has(href));
+
+  /**
+   * Fetches what differs from the cache and stores it together with `covers`.
+   * Returns the number of resources fetched or deleted.
+   */
+  async function apply(
+    { id, url }: CalendarInfo,
+    listed: ResourceRef[],
+    gone: string[],
+    covers: Covers,
+  ): Promise<number> {
+    const have = new Map(cache.etags(id).map((r) => [r.href, r.etag]));
+    const wanted = listed
+      .filter((r) => have.get(r.href) !== r.etag)
+      .map((r) => r.href);
+    const { resources, missing } = await live(
+      client.fetchResources(url, wanted),
+    );
+    cache.applySync(id, {
+      upserts: resources.map((r) => ({ ...r, uid: eventUid(r.ics) })),
+      // Missing: deleted between the listing and the multiget.
+      deletes: [...gone, ...missing],
+      full: false,
+      ...covers,
+    });
+    return wanted.length + gone.length;
+  }
+
+  /** Compares a listing of every etag with the cache. */
+  async function etagDiff(cal: CalendarInfo, covers: Covers): Promise<number> {
+    const listed = await live(client.listEtags(cal.url));
+    const gone = absent(cal.id, new Set(listed.map((r) => r.href)));
+    return apply(cal, listed, gone, covers);
+  }
+
+  /** sync-collection from the stored token; without one, a full list. */
+  async function incremental(cal: CalendarInfo, stored: string | undefined) {
+    const full = stored === undefined;
+    const listed = new Set<string>();
+    const tokens = new Set([stored]);
+    let token = stored;
+    for (;;) {
+      const result = await live(client.syncChanges(cal.url, token));
+      if (result.tokenRejected) {
+        const { syncToken, ctag } = cal;
+        await etagDiff(cal, { syncToken, ctag, syncedAt: now() });
+        return;
+      }
+      const done = !result.truncated;
+      let gone = result.deleted;
+      if (full) {
+        for (const r of result.changed) listed.add(r.href);
+        // What a full list doesn't name is gone, once the list is complete.
+        if (done) gone = [...gone, ...absent(cal.id, listed)];
+      }
+      await apply(cal, result.changed, gone, {
+        // An unfinished full list starts over, or its deletions would be lost.
+        syncToken: full && !done ? undefined : result.token,
+        ctag: done ? cal.ctag : undefined,
+        syncedAt: done ? now() : undefined,
+      });
+      if (done) return;
+      if (tokens.has(result.token)) {
+        throw new CalDavError("CalDAV sync token did not advance", 207);
+      }
+      tokens.add(result.token);
+      token = result.token;
+    }
+  }
+
+  const stored = (id: string) =>
+    cache.calendars().find((c) => c.id === id) as CachedCalendar;
+
+  async function syncCalendar(cal: CalendarInfo, passStart: number) {
+    const before = stored(cal.id);
+    const changed = cal.ctag === undefined || cal.ctag !== before.ctag;
+    if (changed) await incremental(cal, before.syncToken);
+    const last = reconciled.get(cal.id);
+    if (!last || !within(last.at, DAY)) {
+      // Read again: the sync above may have moved the token and ctag.
+      const { syncToken, ctag } = stored(cal.id);
+      const differences = await etagDiff(cal, {
+        syncToken,
+        ctag,
+        syncedAt: now(),
+      });
+      reconciled.set(cal.id, { at: passStart, differences });
+      if (differences > 0) {
+        log({ level: "warn", msg: "reconcile found differences", differences });
+      }
+    } else if (!changed) {
+      cache.markSynced(cal.id, now());
+    }
+  }
+
+  /** Returns how many calendars failed; throws what ends the whole pass. */
+  async function syncAll(passStart: number): Promise<number> {
+    let calendars: CalendarInfo[];
+    try {
+      home ??= await live(client.discover());
+      calendars = await live(client.listCalendars(home));
+    } catch (e) {
+      home = undefined;
+      throw e;
+    }
+    authFailed = false; // the login worked
+    cache.syncCalendars(calendars);
+    const present = new Set(calendars.map((c) => c.id));
+    for (const id of reconciled.keys()) {
+      if (!present.has(id)) reconciled.delete(id);
+    }
+
+    let failed = 0;
+    for (const cal of calendars) {
+      // stop() can come between two calendars that need no request.
+      if (stopped) break;
+      if (cal.kind === "subscription") continue;
+      try {
+        await syncCalendar(cal, passStart);
+      } catch (e) {
+        if (stopped || endsPass(e)) throw e;
+        failed++;
+        const error = describe(e);
+        cache.recordError(cal.id, error);
+        log({ level: "error", msg: "calendar sync failed", error });
+      }
+    }
+    return failed;
+  }
+
+  /** Backs off, and marks every calendar so that queries show it as stale. */
+  function endPass(e: unknown): void {
+    const known = e instanceof CalDavError ? e : undefined;
+    if (known?.fromHttp && known.status === 401) authFailed = true;
+    outcome = "error";
+    failures++;
+    const retryAfter = known?.retryAfterMs;
+    let ms = Math.min(MINUTE * 2 ** (failures - 1), MAX_BACKOFF);
+    // The upper limit also keeps the delay within what setTimeout can do.
+    if (retryAfter !== undefined) {
+      ms = Math.min(Math.max(retryAfter, MINUTE), DAY);
+    }
+    if (authFailed) ms = HOUR;
+    backoff = { since: now(), ms };
+
+    const error = describe(e);
+    log({ level: "error", msg: "sync pass failed", error, retryInMs: ms });
+    for (const c of cache.calendars()) {
+      if (c.kind === "calendar") cache.recordError(c.id, error);
+    }
+  }
+
+  async function pass(passStart: number): Promise<void> {
+    try {
+      const failed = await syncAll(passStart);
+      if (stopped) return;
+      failures = 0;
+      backoff = undefined;
+      outcome = failed ? "error" : "ok";
+      if (!failed) lastSuccessfulSyncAt = now();
+    } catch (e) {
+      if (!stopped) endPass(e);
+    }
+  }
+
+  function run(): Promise<void> {
+    clearTimeout(timer);
+    lastStart = now();
+    running = pass(lastStart)
+      // Only a broken cache or logger gets here; status() already says error.
+      .catch(() => {})
+      .finally(() => {
+        running = undefined;
+        schedule();
+      });
+    return running;
+  }
+
+  function schedule(): void {
+    if (!started || stopped || mode !== "auto") return;
+    const delay = backoff?.ms ?? INTERVAL + (random() - 0.5) * JITTER;
+    // run(), not check(): a timer that fires a moment early must not be refused.
+    timer = setTimeout(run, delay);
+  }
+
+  return {
+    /** Runs the first check now; in auto mode, keeps checking. */
+    start(): void {
+      if (started || stopped) return;
+      started = true;
+      // A check already running schedules the next one when it ends.
+      if (!running) void run();
+    },
+
+    /**
+     * Stops the schedule. A running check writes nothing more; the promise
+     * resolves once its pending request has been answered.
+     */
+    stop(): Promise<void> {
+      stopped = true;
+      clearTimeout(timer);
+      return running ?? Promise.resolve();
+    },
+
+    /**
+     * What a query in manual mode awaits before it reads the cache. Joins a
+     * running check; does nothing within a minute of the last one or during a
+     * backoff. Never rejects.
+     */
+    check(): Promise<void> {
+      if (running) return running;
+      const tooSoon =
+        (lastStart !== undefined && within(lastStart, FLOOR)) ||
+        (backoff !== undefined && within(backoff.since, backoff.ms));
+      return stopped || tooSoon ? Promise.resolve() : run();
+    },
+
+    status(): SyncStatus {
+      const latest = [...reconciled.values()];
+      return {
+        state: authFailed ? "auth_failed" : outcome,
+        lastSuccessfulSyncAt,
+        lastReconcile: latest.length
+          ? {
+              at: Math.max(...latest.map((r) => r.at)),
+              differences: latest.reduce((n, r) => n + r.differences, 0),
+            }
+          : undefined,
+      };
+    },
+  };
+}
