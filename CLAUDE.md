@@ -57,6 +57,18 @@ This protocol applies when ending a Beads implementation workflow. It is subordi
 - If a required sync or push is blocked, stop and report the exact command and error.
 <!-- END BEADS INTEGRATION -->
 
+## Always push Beads
+
+Standing authorization from the maintainer; it overrides the conservative
+default in the managed block above, for Beads data only.
+
+- After changing beads (create, update, comment, close, `bd remember`), run
+  `bd dolt push` before you report the work as done or end the session, without
+  asking. Confirm that it says "Push complete"; if it fails, report the error.
+- This repo is public, and so are pushed beads: check that what you wrote holds
+  no private data first.
+- It grants nothing for git commits, code pushes or merges.
+
 
 ## Build & Test
 
