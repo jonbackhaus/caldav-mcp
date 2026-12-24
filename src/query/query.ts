@@ -21,10 +21,18 @@ export interface BrokerEvent extends Omit<Occurrence, "startMs" | "endMs"> {
   etag: string;
 }
 
-export type Warning = { calendarId: string; calendarName: string } & (
-  | { type: "unreadable_events"; count: number }
-  | { type: "not_synced" }
-);
+/** The client's allowlist names it, but it isn't there, so nor is its name. */
+export interface MissingCalendar {
+  type: "missing_calendar";
+  calendarId: string;
+}
+
+export type Warning =
+  | MissingCalendar
+  | ({ calendarId: string; calendarName: string } & (
+      | { type: "unreadable_events"; count: number }
+      | { type: "not_synced" }
+    ));
 
 export interface ListEventsRequest extends Window {
   calendarIds?: readonly string[] | undefined;
@@ -53,6 +61,7 @@ export interface ListCalendarsResult {
   calendars: CalendarSummary[];
   asOf: string | null;
   stale: boolean;
+  warnings: MissingCalendar[];
 }
 
 /** A request that can't be answered. Messages echo nothing of it. */
@@ -176,10 +185,24 @@ export function createQuery({
     allowed: readonly string[] | undefined,
   ) => calendars.filter((c) => allowed?.includes(c.id) ?? true);
 
+  /** What the allowlist names in vain: deleted, recreated, or mistyped. */
+  function missingFrom(
+    calendars: readonly CachedCalendar[],
+    allowed: readonly string[] = [],
+  ): MissingCalendar[] {
+    const ids = new Set(allowed);
+    for (const c of calendars) ids.delete(c.id);
+    return [...ids].map((calendarId) => ({
+      type: "missing_calendar",
+      calendarId,
+    }));
+  }
+
   /** How current an answer from `queried` is. */
   function freshness(
     queried: readonly CachedCalendar[],
     visible: readonly CachedCalendar[],
+    missing: readonly MissingCalendar[],
     at: number,
   ): { asOf: string | null; stale: boolean } {
     const synced = queried.flatMap((c) => c.lastSyncedAt ?? []);
@@ -187,14 +210,19 @@ export function createQuery({
       asOf: synced.length ? iso(Math.min(...synced)) : null,
       // With nothing to see, as before the first sync, an empty answer must
       // not read as a free schedule.
-      stale: !visible.length || queried.some((c) => isStale(c, at)),
+      stale:
+        !visible.length ||
+        missing.length > 0 ||
+        queried.some((c) => isStale(c, at)),
     };
   }
 
   function listCalendars(
     allowedCalendars: readonly string[] | undefined,
   ): ListCalendarsResult {
-    const visible = visibleTo(cache.calendars(), allowedCalendars);
+    const calendars = cache.calendars();
+    const visible = visibleTo(calendars, allowedCalendars);
+    const missing = missingFrom(calendars, allowedCalendars);
     const at = now();
     return {
       calendars: visible.map((c) => ({
@@ -205,7 +233,8 @@ export function createQuery({
         lastSyncedAt: c.lastSyncedAt === undefined ? null : iso(c.lastSyncedAt),
         stale: isStale(c, at),
       })),
-      ...freshness(visible, visible, at),
+      ...freshness(visible, visible, missing, at),
+      warnings: missing,
     };
   }
 
@@ -229,7 +258,8 @@ export function createQuery({
     const selected = select(visible, request);
     const resources = cache.resources(selected.map((c) => c.id));
     // Now, not after the turns below, in which a sync can change the answer.
-    const current = freshness(selected, visible, now());
+    const missing = missingFrom(calendars, allowedCalendars);
+    const current = freshness(selected, visible, missing, now());
     forget(calendars, selected, resources);
 
     const names = new Map(selected.map((c) => [c.id, c.name]));
@@ -279,7 +309,7 @@ export function createQuery({
     return {
       events: found.map((f) => f.event),
       ...current,
-      warnings,
+      warnings: [...warnings, ...missing],
     };
   }
 
