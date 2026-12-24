@@ -103,11 +103,6 @@ export function createPager({
     return false;
   }
 
-  const pause = () =>
-    new Promise<void>((done) => {
-      setTimeout(done, RETRY_MS).unref();
-    });
-
   /** One request at a time, so that an old ping can't land after a newer one. */
   async function deliver(): Promise<void> {
     if (delivering) return;
@@ -122,11 +117,10 @@ export function createPager({
       }
       if (await ping(signal)) {
         if (owed === signal) owed = undefined;
-        trying = undefined;
       } else if (++tries >= ATTEMPTS && owed === signal) {
         break; // still owed, for after the next pass
       } else {
-        await pause();
+        await new Promise((done) => setTimeout(done, RETRY_MS).unref());
       }
     }
     delivering = false;

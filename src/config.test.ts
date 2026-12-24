@@ -60,15 +60,10 @@ describe("loadConfig", () => {
     "https://user:Synthetic-secret@hc-ping.com/x",
     "https://",
   ])("rejects HEALTHCHECK_PING_URL %s, quoting none of it", (url) => {
-    let error: unknown;
-    try {
-      loadConfig({ ...valid, HEALTHCHECK_PING_URL: url });
-    } catch (e) {
-      error = e;
-    }
-    expect(error).toBeInstanceOf(ConfigError);
-    expect((error as Error).message).toContain("HEALTHCHECK_PING_URL");
-    expect((error as Error).message).not.toContain("Synthetic-secret");
+    const load = () => loadConfig({ ...valid, HEALTHCHECK_PING_URL: url });
+    expect(load).toThrow(ConfigError);
+    expect(load).toThrow("HEALTHCHECK_PING_URL");
+    expect(load).not.toThrow("Synthetic-secret");
   });
 
   it("rejects an invalid PORT", () => {
