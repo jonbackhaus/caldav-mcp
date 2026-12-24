@@ -7,6 +7,10 @@ settings:
 importers:
 
   .:
+    dependencies:
+      tsdav:
+        specifier: ^2.5.3
+        version: 2.5.3
     devDependencies:
       '@biomejs/biome':
         specifier: ^2.6.8
@@ -17,9 +21,6 @@ importers:
       ical.js:
         specifier: ^2.2.1
         version: 2.2.1
-      tsdav:
-        specifier: ^2.5.3
-        version: 2.5.3
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
