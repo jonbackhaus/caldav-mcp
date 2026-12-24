@@ -3,7 +3,12 @@
  * that was dropped would silently answer a different question.
  */
 import { z } from "zod";
-import type { BrokerEvent, CalendarSummary, Warning } from "../query/query.js";
+import type {
+  BrokerEvent,
+  CalendarSummary,
+  MissingCalendar,
+  Warning,
+} from "../query/query.js";
 
 const DATE_TIME =
   "must be an ISO-8601 date-time with Z or an offset, with seconds, e.g. 2026-11-19T18:00:00-05:00";
@@ -85,6 +90,11 @@ const brokerEvent = z.strictObject({
   etag: z.string(),
 }) satisfies z.ZodType<BrokerEvent>;
 
+const missingCalendar = z.strictObject({
+  type: z.literal("missing_calendar"),
+  calendarId: z.string(),
+}) satisfies z.ZodType<MissingCalendar>;
+
 const about = { calendarId: z.string(), calendarName: z.string() };
 const warning = z.union([
   z.strictObject({
@@ -93,6 +103,7 @@ const warning = z.union([
     count: z.number(),
   }),
   z.strictObject({ ...about, type: z.literal("not_synced") }),
+  missingCalendar,
 ]) satisfies z.ZodType<Warning>;
 
 const freshness = { asOf: z.string().nullable(), stale: z.boolean() };
@@ -100,6 +111,7 @@ const freshness = { asOf: z.string().nullable(), stale: z.boolean() };
 export const listCalendarsOutput = z.strictObject({
   calendars: z.array(calendarSummary),
   ...freshness,
+  warnings: z.array(missingCalendar),
 });
 
 export const listEventsOutput = z.strictObject({

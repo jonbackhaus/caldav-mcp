@@ -94,6 +94,18 @@ all-day events). Unknown arguments and empty calendar lists are rejected. Every
 answer carries `asOf` and `stale`: when `stale` is true, a missing event doesn't
 mean free time.
 
+Every answer also carries `warnings`:
+
+| Warning | Meaning |
+| --- | --- |
+| `unreadable_events` | `count` events of the calendar could not be read |
+| `not_synced` | The calendar was never synced |
+| `missing_calendar` | The client's `calendars` list names an id that the broker can't find |
+
+A missing calendar may have been deleted or recreated in iCloud, be mistyped,
+hold no events (a reminders list), or not be synced yet. `stale` stays true until
+it is found, or the list is corrected and the broker restarted.
+
 ## Clients
 
 `CLIENT_REGISTRY_PATH` names a JSON file, read at startup:

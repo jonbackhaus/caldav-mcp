@@ -26,8 +26,9 @@ export interface McpDependencies {
 
 const FRESHNESS =
   "stale=true means the data may be out of date or incomplete (asOf says as of when), so do not treat a missing event as free time.";
-const WARNINGS =
-  "warnings name calendars with unreadable events or that were never synced: their events may be missing.";
+const MISSING =
+  "A missing_calendar warning names a calendar you are allowed to read that the broker cannot find, so its events are missing: tell the user. It may have been deleted, recreated or mistyped, or not be synced yet.";
+const WARNINGS = `warnings name calendars with unreadable events or that were never synced: their events may be missing. ${MISSING}`;
 
 export function createMcpServer(
   client: Client,
@@ -83,7 +84,7 @@ export function createMcpServer(
     server.registerTool(
       "list_calendars",
       {
-        description: `List the calendars you can read, with their ids, names and how current each is. ${FRESHNESS}`,
+        description: `List the calendars you can read, with their ids, names and how current each is. ${FRESHNESS} ${MISSING}`,
         inputSchema: listCalendarsInput,
         outputSchema: listCalendarsOutput,
         annotations,
@@ -92,7 +93,7 @@ export function createMcpServer(
         run(
           "list_calendars",
           () => query.listCalendars(allowed),
-          (r) => ({ count: r.calendars.length }),
+          (r) => ({ count: r.calendars.length, warnings: r.warnings.length }),
         ),
     );
 
@@ -119,7 +120,7 @@ export function createMcpServer(
     server.registerTool(
       "get_event",
       {
-        description: `Re-read one occurrence that list_events returned, by calendarId, uid and start. event is null if it is no longer there (moved or deleted) or cannot be read: check stale and warnings before concluding it is gone. ${FRESHNESS}`,
+        description: `Re-read one occurrence that list_events returned, by calendarId, uid and start. event is null if it is no longer there (moved or deleted) or cannot be read: check stale and warnings before concluding it is gone. ${FRESHNESS} ${MISSING}`,
         inputSchema: getEventInput,
         outputSchema: getEventOutput,
         annotations,

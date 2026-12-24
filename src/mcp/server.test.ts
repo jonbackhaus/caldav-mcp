@@ -24,6 +24,7 @@ const registry = parseClientRegistry([
   entry("all", ["calendar:read"]),
   entry("home", ["calendar:read"], ["/home/"]),
   entry("work", ["calendar:write"], ["/work/"]),
+  entry("gone", ["calendar:read"], ["/home/", "/gone/"]),
   entry("none", []),
 ]);
 
@@ -367,8 +368,28 @@ describe("tools", () => {
       ],
       asOf: "2026-10-15T12:00:00.000Z",
       stale: false,
+      warnings: [],
     });
     expect(found.text).not.toContain("Secret Work");
+  });
+
+  it.each([
+    ["list_calendars", {}],
+    ["list_events", { ...OCTOBER, calendarIds: ["/home/"] }],
+    [
+      "get_event",
+      { calendarId: "/home/", uid: "timed", start: "2026-10-07T12:00:00Z" },
+    ],
+  ])("%s warns of an allowed calendar that is missing", async (name, args) => {
+    const missing = { type: "missing_calendar", calendarId: "/gone/" };
+    const found = await call(await connect("gone"), name, args);
+    expect(found.data.stale).toBe(true);
+    expect(found.data.warnings).toContainEqual(missing);
+    expect(found.text).not.toContain("/work/");
+    // Another client learns nothing of it.
+    const other = await call(await connect("home"), name, args);
+    expect(other.data.stale).toBe(false);
+    expect(other.text).not.toContain("/gone/");
   });
 
   it("list_events returns events, warnings and freshness", async () => {
@@ -676,6 +697,7 @@ describe("freshness", () => {
     expect((await call(client, "list_calendars")).data).toEqual({
       ...nothing,
       calendars: [],
+      warnings: [],
     });
     expect((await call(client, "list_events", OCTOBER)).data).toEqual({
       ...nothing,

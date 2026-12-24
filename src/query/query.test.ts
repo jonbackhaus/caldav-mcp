@@ -378,6 +378,7 @@ describe("no visible calendar", () => {
       expect(core.listCalendars(undefined)).toEqual({
         ...nothing,
         calendars: [],
+        warnings: [],
       });
     },
   );
@@ -389,7 +390,65 @@ describe("no visible calendar", () => {
       calendars: [],
       asOf: null,
       stale: true,
+      warnings: [{ type: "missing_calendar", calendarId: "/nowhere/" }],
     });
+  });
+});
+
+describe("an allowlisted calendar that is missing", () => {
+  const missing = { type: "missing_calendar", calendarId: "/gone/" };
+
+  beforeEach(() => {
+    calendars(listing("/a/"), listing("/b/"), listing("/x/", "Hidden"));
+    store("/a/", { "/a/1.ics": at("one", "20261007T120000Z") });
+    store("/b/", { "/b/1.ics": at("bad", "garbage") });
+    store("/x/", {});
+  });
+
+  it("is warned of, once, and makes the answer stale", async () => {
+    const allowed = ["/gone/", "/a/", "/gone/"];
+    const found = await list({}, allowed);
+    expect(found.events.map((e) => e.uid)).toEqual(["one"]);
+    expect(found).toMatchObject({ stale: true, warnings: [missing] });
+    expect(query().listCalendars(allowed)).toMatchObject({
+      // The calendar that is there is current.
+      calendars: [{ id: "/a/", stale: false }],
+      stale: true,
+      warnings: [missing],
+    });
+  });
+
+  it("is warned of whatever calendars are asked for", async () => {
+    const found = await list({ calendarIds: ["/a/"] }, ["/a/", "/gone/"]);
+    expect(found).toMatchObject({ stale: true, warnings: [missing] });
+  });
+
+  it("is as unknown as any other when asked for", async () => {
+    await expect(
+      list({ calendarIds: ["/gone/"] }, ["/a/", "/gone/"]),
+    ).rejects.toThrow(new QueryError("unknown calendar"));
+  });
+
+  it("comes after the warnings about calendars that are there", async () => {
+    const { warnings } = await list({}, ["/gone/", "/b/"]);
+    expect(warnings).toEqual([
+      {
+        type: "unreadable_events",
+        calendarId: "/b/",
+        calendarName: "Synthetic /b/",
+        count: 1,
+      },
+      missing,
+    ]);
+  });
+
+  it.each([
+    ["every calendar exists", ["/a/", "/b/"]],
+    ["there is no allowlist", undefined],
+  ])("is not warned of if %s", async (_, allowed) => {
+    const found = await list({ calendarIds: ["/a/"] }, allowed);
+    expect(found).toMatchObject({ stale: false, warnings: [] });
+    expect(query().listCalendars(allowed).warnings).toEqual([]);
   });
 });
 
@@ -431,6 +490,7 @@ describe("listCalendars", () => {
       ],
       asOf: "2026-10-15T11:59:00.000Z",
       stale: true,
+      warnings: [],
     });
     expect(query().listCalendars(["/a/"]).stale).toBe(false);
   });
