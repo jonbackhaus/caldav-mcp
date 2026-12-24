@@ -57,7 +57,8 @@ interface ByDay {
 /**
  * The instances a rule adds after DTSTART, in order, up to `stop`. DTSTART
  * itself is the first instance of COUNT, whether or not it matches the rule.
- * UNTIL is the caller's to apply, through `stop`.
+ * UNTIL is the caller's to apply, through `stop`. Returns true when COUNT ended
+ * the rule, so there is nothing past the last instance yielded.
  */
 export function* ruleTimes(
   property: ICAL.Property,
@@ -65,7 +66,7 @@ export function* ruleTimes(
   isDate: boolean,
   stop: number,
   spend: Spend,
-): Generator<number> {
+): Generator<number, boolean> {
   const rule = property.getFirstValue() as ICAL.Recur;
   // A part this code does not know, such as RSCALE, would change the result.
   const written = property.toJSON()[3] as object;
@@ -242,7 +243,7 @@ export function* ruleTimes(
   for (let k = 0; ; k++) {
     const from = periodStart(k);
     // Also ends the loop when the date is out of range, which gives NaN.
-    if (!(from <= stop)) return;
+    if (!(from <= stop)) return false;
     const days = daysIn(from).filter(matches);
     const times = days.length ? (daily ?? timesIn(from)) : [];
     const size = days.length * times.length;
@@ -260,8 +261,10 @@ export function* ruleTimes(
     for (let i = 0; i < (chosen?.length ?? size); i++) {
       const wall = at(chosen ? (chosen[i] as number) : i);
       if (wall <= dtstart) continue;
-      if (wall > stop || (count && ++total > count)) return;
+      if (wall > stop) return false;
+      if (count && ++total > count) return true;
       yield wall;
+      if (count && total === count) return true;
     }
   }
 }

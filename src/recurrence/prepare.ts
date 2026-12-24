@@ -19,6 +19,9 @@ const VALUE = /^[^;:]*(?:;(?:[^;:"]|"[^"]*")*)*:(.*)$/;
 
 const unusable = () => new ExpandError("unusable iCalendar data");
 
+export const nameOf = (line: string): string =>
+  /^[^;:]*/.exec(line)?.[0].trim().toUpperCase() ?? "";
+
 function checkDate(value: string): void {
   const match = DATE.exec(value);
   if (!match) throw unusable();
@@ -60,29 +63,74 @@ function checkDates(name: string, line: string): void {
   }
 }
 
-/** The text unfolded, with BEGIN and END lines written one way. */
-export function prepare(ics: string): string {
+/** The unfolded lines of a VEVENT or VTIMEZONE, ready to check and parse. */
+export type Block = string[];
+
+export interface Parts {
+  /** The calendar without its events and time zones. */
+  rest: string[];
+  timeZones: Block[];
+  events: { uid: string | undefined; lines: Block }[];
+}
+
+/**
+ * The text unfolded and cut into its components, with BEGIN and END lines
+ * written one way. Throws if the structure can't be read.
+ */
+export function split(ics: string): Parts {
+  const parts: Parts = { rest: [], timeZones: [], events: [] };
   const open: string[] = [];
-  const lines = ics.replace(/\r?\n[ \t]/g, "").split(/\r?\n/);
-  return lines
-    .map((line) => {
-      const name = /^[^;:]*/.exec(line)?.[0].trim().toUpperCase() ?? "";
-      if (DATED.has(name)) checkDates(name, line);
-      if (name !== "BEGIN" && name !== "END") return line;
-      const component = /^(?:BEGIN|END):\s*([A-Z0-9-]+)\s*$/i
-        .exec(line)?.[1]
-        ?.toUpperCase();
-      if (!component) throw unusable();
-      if (name === "BEGIN") {
-        // Anywhere else an event would be overlooked.
-        if (component === "VEVENT" && open.at(-1) !== "VCALENDAR") {
-          throw unusable();
-        }
-        open.push(component);
-      } else if (open.pop() !== component) {
+  let block = parts.rest;
+  let calendars = 0;
+  for (const line of ics.replace(/\r?\n[ \t]/g, "").split(/\r?\n/)) {
+    if (!line) continue;
+    const name = nameOf(line);
+    if (name !== "BEGIN" && name !== "END") {
+      if (!open.length) throw unusable();
+      // Not the UID of an alarm inside the event.
+      if (name === "UID" && open.length === 2 && open[1] === "VEVENT") {
+        const event = parts.events.at(-1);
+        if (event) event.uid ??= VALUE.exec(line)?.[1];
+      }
+      block.push(line);
+      continue;
+    }
+    const component = /^(?:BEGIN|END):\s*([A-Z0-9-]+)\s*$/i
+      .exec(line)?.[1]
+      ?.toUpperCase();
+    if (!component) throw unusable();
+    if (name === "BEGIN") {
+      // Anywhere else an event would be overlooked.
+      if (component === "VEVENT" && open.at(-1) !== "VCALENDAR") {
         throw unusable();
       }
-      return `${name}:${component}`;
-    })
-    .join("\r\n");
+      // One calendar, around everything else.
+      if ((component === "VCALENDAR") !== (open.length === 0)) throw unusable();
+      if (component === "VCALENDAR" && ++calendars > 1) throw unusable();
+      if (open.length === 1 && component === "VEVENT") {
+        block = [];
+        parts.events.push({ uid: undefined, lines: block });
+      } else if (open.length === 1 && component === "VTIMEZONE") {
+        block = [];
+        parts.timeZones.push(block);
+      }
+      open.push(component);
+      block.push(`${name}:${component}`);
+    } else {
+      if (open.pop() !== component) throw unusable();
+      block.push(`${name}:${component}`);
+      if (open.length === 1) block = parts.rest;
+    }
+  }
+  if (open.length || !calendars) throw unusable();
+  return parts;
+}
+
+/** A block as text to parse, once its dates are known to exist. */
+export function checked(lines: Block): string {
+  for (const line of lines) {
+    const name = nameOf(line);
+    if (DATED.has(name)) checkDates(name, line);
+  }
+  return lines.join("\r\n");
 }
