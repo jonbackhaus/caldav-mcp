@@ -133,9 +133,26 @@ interface BrokerEvent {
   not reported as canceled.
 - Results are sorted by `start`, then `calendarId`, then `uid`. A window wider
   than a configured maximum (default 366 days) is rejected.
-- Every response carries `asOf` (time of the last successful sync covering the
-  returned calendars) and `stale: boolean`. Freshness is visible per call, not
-  only on `/health`.
+- **An unreadable event never fails the query** (decided 2026-12-23).
+  Everything else is returned, with a warning that names the calendar and the
+  number of unreadable events, and nothing of their content. The unit is one
+  event, meaning one UID with its overrides: one webcal feed holds many, and
+  one bad event doesn't hide the others. Only a text whose structure can't be
+  read at all counts as a single unreadable event. Work limits (D7) still
+  apply, and whatever they cut off is counted. A damaged part of a calendar that
+  isn't an event counts too, since it may have hidden one.
+- An event without duration that starts exactly at `start` is included.
+- An empty `calendarIds` or `calendarNames` list selects nothing.
+- Every response carries `warnings`, each with `calendarId` and `calendarName`:
+  `unreadable_events` with a `count`, or `not_synced` for a calendar that was
+  never synced.
+- Every response also carries `asOf` and `stale: boolean`, so freshness is
+  visible per call, not only on `/health`. `asOf` is the oldest last successful
+  sync among the queried calendars, or `null` if none of them has synced.
+  `stale` is true if any queried calendar has a sync error or was never synced,
+  or, in `auto` mode only (D8), was last synced more than 30 minutes ago. A
+  subscription that was never synced only gets the warning, because feeds are
+  not fetched yet and every answer would otherwise be stale.
 
 ### D6. Time zones — **decided 2026-11-19: `America/New_York`**
 
@@ -160,8 +177,8 @@ own zone.
 - **DTSTART is always an occurrence**, even if it doesn't match its own rule
   (decided 2026-12-24). RFC 5545 counts it as the first instance but leaves the
   rest undefined.
-- Input that can't be expanded completely raises an error, never a partial
-  result.
+- An event that can't be expanded completely is counted as unreadable (D5),
+  never returned in part.
 - We don't use CalDAV `<C:expand>`. iCloud supports it but silently stops at
   about 50 occurrences per series (spike S5); up to that point it agreed with
   ical.js on every occurrence compared. The cache stores **raw resources** and

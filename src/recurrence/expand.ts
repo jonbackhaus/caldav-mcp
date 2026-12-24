@@ -2,7 +2,14 @@
 import { createContext, Script } from "node:vm";
 import ICAL from "ical.js";
 import { ExpandError } from "./error.js";
-import { prepare } from "./prepare.js";
+import {
+  type Block,
+  checked,
+  type EventBlock,
+  nameOf,
+  type Parts,
+  split,
+} from "./prepare.js";
 import { DAY, dayOf, ruleTimes, type Spend } from "./rule.js";
 
 export { ExpandError };
@@ -33,13 +40,68 @@ export interface Window {
   end: Date;
 }
 
+/** Instants no occurrence of a text falls outside. `end` can be Infinity. */
+export interface Extent {
+  start: number;
+  end: number;
+}
+
+export interface Expansion {
+  occurrences: Occurrence[];
+  /**
+   * Events left out because they can't be read: a UID, or a VEVENT without one.
+   * A text whose structure can't be read counts as one.
+   */
+  unreadable: number;
+  /** Set only when everything was read. It holds for any window. */
+  extent?: Extent;
+}
+
 /**
- * Instances and periods walked, for the whole text. A daily series reaches this
- * after 680 years, and the results it allows fit in a 512 MB heap.
+ * Work that failed. It fails again in a window that starts at or before `start`
+ * and ends at or after `end`, which asks for no less.
+ */
+interface Failure {
+  start: number;
+  end: number;
+  /** Set when steps ran out: it needs more than `limit`, having walked `spent`. */
+  steps?: { limit: number; spent: number };
+}
+
+/** What failed in one text, so that it is not paid for again. */
+export type Failures = Map<string, Failure>;
+
+/** Parsing is the same for every window. */
+const IN_ANY_WINDOW: Failure = {
+  start: Number.POSITIVE_INFINITY,
+  end: Number.NEGATIVE_INFINITY,
+};
+
+/** False only if no occurrence within `extent` can overlap the window. */
+export const mayOverlap = (extent: Extent, { start, end }: Window): boolean =>
+  extent.start < end.getTime() && extent.end >= start.getTime();
+
+/**
+ * Instances and periods walked, for all the series read from one text. A daily
+ * series reaches this after 680 years, and the results it allows fit in a
+ * 512 MB heap.
  */
 const MAX_STEPS = 250_000;
+/**
+ * The same for the time zones of one text, whose steps cost more. Rules since
+ * 1601 come to under a thousand.
+ */
+const MAX_ZONE_STEPS = 50_000;
+/**
+ * Once as many steps have also gone into what could not be read, each further
+ * attempt gets this many: enough for a daily series of 13 years, and too few
+ * for runaway series to add up.
+ */
+const TRIAL_STEPS = 5000;
 /** Some hostile text is slow to parse or match, so the expansion is timed. */
 const TIMEOUT_MS = 5000;
+/** More than zone offsets and an all-day event's first day can add up to. */
+const MARGIN = 4 * DAY;
 
 /*
  * A "wall" time is a local date and time encoded as if it were UTC, in ms.
@@ -208,11 +270,65 @@ function isUsable(component: ICAL.Component): boolean {
   );
 }
 
+/** Runs one piece of work under a step limit, unless it is known to fail. */
+type Attempt = <T>(
+  key: string,
+  window: { start: number; end: number },
+  work: (spend: Spend) => T,
+) => T;
+
+/**
+ * The steps of one text. What is read and what fails are counted apart, so
+ * that a runaway does not starve what comes after it.
+ */
+function budget(failures: Failures, max: number): Attempt {
+  let read = 0;
+  let failed = 0;
+  return (key, window, work) => {
+    const limit = Math.min(max - read, failed < max ? max : TRIAL_STEPS);
+    const known = failures.get(key);
+    if (
+      known &&
+      window.start <= known.start &&
+      window.end >= known.end &&
+      (!known.steps || limit <= known.steps.limit)
+    ) {
+      // Counted as before, so that what follows gets the same limits.
+      failed += known.steps?.spent ?? 0;
+      throw new ExpandError("failed before");
+    }
+    let spent = 0;
+    let over = false;
+    const spend: Spend = (steps, ahead = 0) => {
+      if (spent + steps + ahead > limit) {
+        over = true;
+        throw new ExpandError("too many occurrences");
+      }
+      spent += steps;
+    };
+    try {
+      const result = work(spend);
+      read += spent;
+      return result;
+    } catch (error) {
+      failed += spent;
+      if (over) {
+        // A later end only means a longer walk, wherever the window starts.
+        const start = Number.POSITIVE_INFINITY;
+        const steps = { limit, spent };
+        failures.set(key, { start, end: window.end, steps });
+      }
+      throw error;
+    }
+  };
+}
+
 /** A zone defined by the resource's own VTIMEZONE, never registered globally. */
 function definedZone(
   component: ICAL.Component,
   name: string | null,
-  spend: Spend,
+  key: string,
+  attempt: Attempt,
 ): Zone {
   const observances = observancesOf(component);
   let changes: Change[] = [];
@@ -221,8 +337,13 @@ function definedZone(
     name,
     offsetAt(instant) {
       if (!(instant <= covered)) {
-        covered = instant + 10 * 366 * DAY;
-        changes = changesUpTo(observances, covered + 2 * DAY, spend);
+        // In this order: a walk that gives up must not count as done.
+        const until = instant + 10 * 366 * DAY;
+        const reach = { start: Number.NEGATIVE_INFINITY, end: until };
+        changes = attempt(key, reach, (spend) =>
+          changesUpTo(observances, until + 2 * DAY, spend),
+        );
+        covered = until;
       }
       const last = changes.findLast((c) => c.at <= instant);
       return last?.to ?? changes[0]?.from ?? 0;
@@ -233,12 +354,12 @@ function definedZone(
 type Zones = (tzid: string | undefined) => Zone;
 
 function zonesOf(
-  calendar: ICAL.Component,
+  timeZones: ICAL.Component[],
   reference: Zone,
-  spend: Spend,
+  attempt: Attempt,
 ): Zones {
   const defined = new Map<string, ICAL.Component>();
-  for (const c of calendar.getAllSubcomponents("vtimezone")) {
+  for (const c of timeZones) {
     if (isUsable(c)) {
       defined.set(String(c.getFirstPropertyValue("tzid")), c);
     }
@@ -252,7 +373,7 @@ function zonesOf(
       const component = defined.get(tzid);
       const named = appleZone(tzid) ?? ianaZone(tzid);
       zone = component
-        ? definedZone(component, named?.name ?? null, spend)
+        ? definedZone(component, named?.name ?? null, `tz:${tzid}`, attempt)
         : named;
       if (!zone) throw new ExpandError("unknown time zone");
       cache.set(tzid, zone);
@@ -472,11 +593,17 @@ interface Instance {
   length?: Length;
 }
 
+/** How far the rules of a series go, however short the window. A wall time. */
+interface Reach {
+  until: number;
+}
+
 function* instances(
   master: Vevent,
   zones: Zones,
   last: number,
   spend: Spend,
+  reach: Reach,
 ): Generator<Instance> {
   const { component, start } = master;
   const inSeriesZone = (m: Moment) => {
@@ -509,13 +636,25 @@ function* instances(
     let stop = last;
     if (until) {
       // UNTIL is usually UTC. Compare it as a wall time in the series' zone.
-      let end = inSeriesZone(moment(until, undefined, zones, start.zone));
+      const written = moment(until, undefined, zones, start.zone);
+      // Far past the window its exact time doesn't matter, and working out the
+      // zone's rules up to a year like 9999 would cost a lot.
+      const far = written.wall - 2 * DAY > last;
+      let end = far ? written.wall + 2 * DAY : inSeriesZone(written);
       if (until.isDate && !start.isDate) end += DAY - 1000;
+      reach.until = Math.max(reach.until, end);
       stop = Math.min(stop, end);
     }
     const walls = ruleTimes(property, start.wall, start.isDate, stop, spend);
-    for (const wall of walls) yield { wall };
+    let next = walls.next();
+    for (; !next.done; next = walls.next()) yield { wall: next.value };
+    if (!until && !next.value) reach.until = Number.POSITIVE_INFINITY;
   }
+}
+
+function widen(extent: Extent, start: number, end: number): void {
+  extent.start = Math.min(extent.start, start);
+  extent.end = Math.max(extent.end, end);
 }
 
 function expandSeries(
@@ -525,6 +664,7 @@ function expandSeries(
   zones: Zones,
   window: { start: number; end: number },
   spend: Spend,
+  extent: Extent,
 ): Occurrence[] {
   const { start, length } = master;
 
@@ -560,8 +700,21 @@ function expandSeries(
   );
   const seen = new Set<string>();
   const found: Occurrence[] = [];
-  for (const instance of instances(master, zones, last, spend)) {
+  const reach: Reach = { until: Number.NEGATIVE_INFINITY };
+  let earliest = Number.POSITIVE_INFINITY;
+  let latest = Number.NEGATIVE_INFINITY;
+  let longest = Math.max(0, ...sizes);
+  // Walked to the end before any occurrence is built: building costs far more
+  // than walking, and a series that runs out of steps returns none.
+  const walked = [...instances(master, zones, last, spend, reach)];
+  for (const instance of walked) {
     const own = { ...start, wall: instance.wall };
+    earliest = Math.min(earliest, own.wall);
+    latest = Math.max(latest, own.wall);
+    if (instance.length) {
+      const { nominal, exact } = instance.length;
+      longest = Math.max(longest, nominal + exact);
+    }
     // An RDATE period may be longer than the series' events.
     if (own.wall > last || (own.wall < first && !instance.length)) continue;
     const key = keyOf(own, start);
@@ -589,6 +742,11 @@ function expandSeries(
       found.push(occurrence(master.component, uid, key, when));
     }
   }
+  widen(
+    extent,
+    earliest + Math.min(0, ...shifts) - MARGIN,
+    Math.max(latest, reach.until) + Math.max(0, ...shifts) + longest + MARGIN,
+  );
   return found;
 }
 
@@ -622,96 +780,172 @@ function isOlder(a: ICAL.Component, b: ICAL.Component): boolean {
   return (sequence(a) - sequence(b) || stamp(a) - stamp(b)) < 0;
 }
 
-function expand(
-  ics: string,
+/** The occurrences of all VEVENTs of one UID, in the window or not. */
+function expandUid(
+  components: ICAL.Component[],
+  zones: Zones,
   window: { start: number; end: number },
-  referenceZone: string,
+  spend: Spend,
+  extent: Extent,
 ): Occurrence[] {
-  const calendar = new ICAL.Component(ICAL.parse(prepare(ics)));
-  if (calendar.name !== "vcalendar") throw new ExpandError("not a calendar");
-  const reference = ianaZone(referenceZone);
-  if (!reference) throw new ExpandError("unknown reference zone");
-  let steps = 0;
-  const spend: Spend = (n) => {
-    steps += n;
-    if (steps > MAX_STEPS) throw new ExpandError("too many occurrences");
-  };
-  const zones = zonesOf(calendar, reference, spend);
-
-  const byUid = new Map<string, Series>();
-  for (const component of calendar.getAllSubcomponents("vevent")) {
-    const uid = component.getFirstPropertyValue("uid");
-    if (!uid) throw new ExpandError("event without a UID");
-    let series = byUid.get(String(uid));
-    if (!series) {
-      series = { masters: [], overrides: [] };
-      byUid.set(String(uid), series);
-    }
+  const uid = String(components[0]?.getFirstPropertyValue("uid") ?? "");
+  if (!uid) throw new ExpandError("event without a UID");
+  const series: Series = { masters: [], overrides: [] };
+  for (const component of components) {
     const override = component.hasProperty("recurrence-id");
     series[override ? "overrides" : "masters"].push(component);
   }
 
   const found: Occurrence[] = [];
-  for (const [uid, series] of byUid) {
-    const masters = series.masters.map((c) => vevent(c, zones));
-    const recurring = masters.filter(
-      (m) =>
-        m.component.hasProperty("rrule") || m.component.hasProperty("rdate"),
+  const masters = series.masters.map((c) => vevent(c, zones));
+  const recurring = masters.filter(
+    (m) => m.component.hasProperty("rrule") || m.component.hasProperty("rdate"),
+  );
+  const overrides = new Map<string, Override>();
+  for (const component of series.overrides) {
+    const event = vevent(component, zones);
+    const main = recurring[0];
+    const property = component.getFirstProperty("recurrence-id");
+    let [id] = moments(
+      component,
+      "recurrence-id",
+      zones,
+      (main ?? event).start.zone,
     );
-    const overrides = new Map<string, Override>();
-    for (const component of series.overrides) {
-      const event = vevent(component, zones);
-      const main = recurring[0];
-      const property = component.getFirstProperty("recurrence-id");
-      let [id] = moments(
-        component,
-        "recurrence-id",
-        zones,
-        (main ?? event).start.zone,
-      );
-      if (!property || !id) throw new ExpandError("unusable RECURRENCE-ID");
-      // A date on a timed series means the instance of that day.
-      if (id.isDate && main && !main.start.isDate) {
-        if (repeatsWithinDay(main.component)) {
-          throw new ExpandError("unusable RECURRENCE-ID");
-        }
-        const { wall } = main.start;
-        const timeOfDay = wall - Math.floor(wall / DAY) * DAY;
-        id = { ...main.start, wall: id.wall + timeOfDay };
+    if (!property || !id) throw new ExpandError("unusable RECURRENCE-ID");
+    // A date on a timed series means the instance of that day.
+    if (id.isDate && main && !main.start.isDate) {
+      if (repeatsWithinDay(main.component)) {
+        throw new ExpandError("unusable RECURRENCE-ID");
       }
-      const key = keyOf(id, main?.start ?? id);
-      const previous = overrides.get(key);
-      if (previous && isOlder(component, previous.component)) continue;
-      overrides.set(key, {
-        ...event,
-        id,
-        future: property.getFirstParameter("range") === "THISANDFUTURE",
-      });
+      const { wall } = main.start;
+      const timeOfDay = wall - Math.floor(wall / DAY) * DAY;
+      id = { ...main.start, wall: id.wall + timeOfDay };
     }
-
-    for (const master of masters) {
-      if (recurring.includes(master)) {
-        // Not push(...): a long series would overflow the stack.
-        const list = expandSeries(uid, master, overrides, zones, window, spend);
-        for (const o of list) found.push(o);
-      } else if (!overrides.has(keyOf(master.start, master.start))) {
-        const when = times(master.start, master.end);
-        found.push(occurrence(master.component, uid, null, when));
-      }
-    }
-    // Placed by their own time, so one moved into or out of the window is
-    // handled, and one without a master is still an occurrence.
-    for (const [key, o] of overrides) {
-      found.push(occurrence(o.component, uid, key, times(o.start, o.end)));
-    }
+    const key = keyOf(id, main?.start ?? id);
+    const previous = overrides.get(key);
+    if (previous && isOlder(component, previous.component)) continue;
+    overrides.set(key, {
+      ...event,
+      id,
+      future: property.getFirstParameter("range") === "THISANDFUTURE",
+    });
   }
 
-  return found.filter(
-    (o) =>
-      o.startMs < window.end &&
-      // An event without duration counts on the window's first moment.
-      (o.endMs > window.start || o.startMs === window.start),
-  );
+  for (const master of masters) {
+    if (recurring.includes(master)) {
+      // Not push(...): a long series would overflow the stack.
+      const list = expandSeries(
+        uid,
+        master,
+        overrides,
+        zones,
+        window,
+        spend,
+        extent,
+      );
+      for (const o of list) found.push(o);
+    } else if (!overrides.has(keyOf(master.start, master.start))) {
+      const when = times(master.start, master.end);
+      found.push(occurrence(master.component, uid, null, when));
+    }
+  }
+  // Placed by their own time, so one moved into or out of the window is
+  // handled, and one without a master is still an occurrence.
+  for (const [key, o] of overrides) {
+    found.push(occurrence(o.component, uid, key, times(o.start, o.end)));
+  }
+  // The single events and overrides; a series has added its own reach.
+  for (const o of found) widen(extent, o.startMs, o.endMs);
+  return found;
+}
+
+const parse = (lines: Block): ICAL.Component =>
+  new ICAL.Component(ICAL.parse(checked(lines)));
+
+/** Whether a VEVENT block starts a series. */
+const repeats = (lines: Block): boolean =>
+  lines.some((line) => ["RRULE", "RDATE"].includes(nameOf(line)));
+
+/** The VEVENT blocks of each event: single ones first, as they are cheap. */
+function eventsOf({ events }: Parts): [string, EventBlock[]][] {
+  const groups = new Map<string, EventBlock[]>();
+  for (const [i, event] of events.entries()) {
+    const key = event.uid ? `uid:${event.uid}` : `#${i}`;
+    const group = groups.get(key);
+    if (group) group.push(event);
+    else groups.set(key, [event]);
+  }
+  const series = (group: EventBlock[]) =>
+    Number(group.some(({ lines }) => repeats(lines)));
+  return [...groups].sort(([, a], [, b]) => series(a) - series(b));
+}
+
+/** What has been read so far. It survives the time limit cutting in. */
+interface Tally {
+  /** One list per event read. */
+  found: Occurrence[][];
+  events: number;
+  /** Other parts of the calendar that can't be read. */
+  flaws: number;
+  extent: Extent;
+  /** What is being read: "" for the text around the events. */
+  current: { key: string; began: number; parsing: boolean };
+}
+
+function expand(
+  ics: string,
+  window: { start: number; end: number },
+  reference: Zone,
+  failures: Failures,
+  tally: Tally,
+): void {
+  const parts = split(ics);
+  const events = eventsOf(parts);
+  tally.events = events.length;
+  try {
+    ICAL.parse(parts.rest.join("\r\n"));
+  } catch {
+    tally.flaws = 1;
+  }
+  // One that can't be parsed is not usable, so its TZID is resolved by name.
+  const timeZones = parts.timeZones.flatMap((lines) => {
+    try {
+      return [parse(lines)];
+    } catch {
+      return [];
+    }
+  });
+
+  // Time zones have steps of their own, so what an event needs does not depend
+  // on which event walked its zone.
+  const zones = zonesOf(timeZones, reference, budget(failures, MAX_ZONE_STEPS));
+  const attempt = budget(failures, MAX_STEPS);
+
+  for (const [key, blocks] of events) {
+    const current = { key, began: performance.now(), parsing: true };
+    tally.current = current;
+    try {
+      const found = attempt(key, window, (spend) => {
+        if (blocks.some((b) => b.broken)) throw new ExpandError("broken event");
+        const components = blocks.map(({ lines }) => parse(lines));
+        current.parsing = false;
+        return expandUid(components, zones, window, spend, tally.extent);
+      });
+      tally.found.push(
+        found.filter(
+          (o) =>
+            o.startMs < window.end &&
+            // An event without duration counts on the window's first moment.
+            (o.endMs > window.start || o.startMs === window.start),
+        ),
+      );
+    } catch {
+      // Counted as unread.
+    }
+    // Done with: time that runs out from here on is not its doing.
+    current.began = Number.POSITIVE_INFINITY;
+  }
 }
 
 const sandbox = createContext({});
@@ -720,22 +954,54 @@ const call = new Script("run()");
 /**
  * The occurrences in one iCalendar text that overlap [start, end), unordered.
  * All-day and floating events are placed in `referenceZone` (ADR-0001 D6).
- * Throws ExpandError for input it cannot expand completely.
+ * An event that can't be expanded completely is left out and counted, never
+ * returned in part (D5). Throws ExpandError only for an unknown reference zone.
+ * `failures` is added to: passing it to later calls on the same text saves
+ * them what failed.
  */
 export function expandIcs(
   ics: string,
   { start, end }: Window,
   referenceZone: string,
-): Occurrence[] {
+  failures: Failures = new Map(),
+): Expansion {
   const window = { start: start.getTime(), end: end.getTime() };
-  sandbox.run = () => expand(ics, window, referenceZone);
+  const reference = ianaZone(referenceZone);
+  if (!reference) throw new ExpandError("unknown reference zone");
+  if (failures.has("")) return { occurrences: [], unreadable: 1 };
+  const tally: Tally = {
+    found: [],
+    // Until the text is split, it is one event that has not been read.
+    events: 1,
+    flaws: 0,
+    extent: {
+      start: Number.POSITIVE_INFINITY,
+      end: Number.NEGATIVE_INFINITY,
+    },
+    current: { key: "", began: performance.now(), parsing: true },
+  };
+  sandbox.run = () => expand(ics, window, reference, failures, tally);
   try {
-    return call.runInContext(sandbox, { timeout: TIMEOUT_MS }) as Occurrence[];
+    call.runInContext(sandbox, { timeout: TIMEOUT_MS });
   } catch (error) {
-    if (error instanceof ExpandError) throw error;
-    // Parser messages quote the input, so the original error is dropped.
-    throw new ExpandError("unusable iCalendar data");
+    // Everything not yet read is counted. The error may quote the input, so it
+    // goes no further.
+    const { code } = error as { code?: unknown };
+    if (code === "ERR_SCRIPT_EXECUTION_TIMEOUT") {
+      const { key, began, parsing } = tally.current;
+      // Only what took most of the time by itself is to blame, not whatever
+      // happened to be read when it ran out.
+      if (performance.now() - began >= TIMEOUT_MS / 2) {
+        failures.set(key, parsing ? IN_ANY_WINDOW : { ...window });
+      }
+    }
   } finally {
     sandbox.run = undefined;
   }
+  const unreadable = tally.events - tally.found.length + tally.flaws;
+  return {
+    occurrences: tally.found.flat(),
+    unreadable,
+    ...(unreadable === 0 && { extent: tally.extent }),
+  };
 }
