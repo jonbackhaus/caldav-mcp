@@ -29,6 +29,13 @@ const vevent = (...lines: string[]) => [
   "END:VEVENT",
 ];
 const event = (...lines: string[]) => calendar(...vevent(...lines));
+/** A VEVENT with a UID of its own, or with none. */
+const one = (uid: string | undefined, ...lines: string[]) => [
+  "BEGIN:VEVENT",
+  ...(uid === undefined ? [] : [`UID:${uid}`]),
+  ...lines,
+  "END:VEVENT",
+];
 const zone = (tzid: string, offset: string) => [
   "BEGIN:VTIMEZONE",
   `TZID:${tzid}`,
@@ -956,12 +963,6 @@ describe("bounds", () => {
       .mockImplementation(() => {
         for (;;);
       });
-    const one = (uid: string, ...lines: string[]) => [
-      "BEGIN:VEVENT",
-      `UID:${uid}`,
-      ...lines,
-      "END:VEVENT",
-    ];
     // The single event comes last in the text, and is still read.
     const ics = calendar(
       ...one(
@@ -1001,12 +1002,6 @@ describe("bounds", () => {
 });
 
 describe("one unreadable event among others (D5)", () => {
-  const one = (uid: string | undefined, ...lines: string[]) => [
-    "BEGIN:VEVENT",
-    ...(uid === undefined ? [] : [`UID:${uid}`]),
-    ...lines,
-    "END:VEVENT",
-  ];
   const at = "DTSTART:20261007T120000Z";
   const read = (ics: string) => {
     const { occurrences, unreadable } = expandIcs(ics, AUTUMN, NEW_YORK);

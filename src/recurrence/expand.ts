@@ -500,10 +500,9 @@ interface Instance {
   length?: Length;
 }
 
-/** How far the rules of a series go, however short the window. Wall times. */
+/** How far the rules of a series go, however short the window. A wall time. */
 interface Reach {
   until: number;
-  endless: boolean;
 }
 
 function* instances(
@@ -552,7 +551,7 @@ function* instances(
     const walls = ruleTimes(property, start.wall, start.isDate, stop, spend);
     let next = walls.next();
     for (; !next.done; next = walls.next()) yield { wall: next.value };
-    if (!until && !next.value) reach.endless = true;
+    if (!until && !next.value) reach.until = Number.POSITIVE_INFINITY;
   }
 }
 
@@ -604,7 +603,7 @@ function expandSeries(
   );
   const seen = new Set<string>();
   const found: Occurrence[] = [];
-  const reach: Reach = { until: Number.NEGATIVE_INFINITY, endless: false };
+  const reach: Reach = { until: Number.NEGATIVE_INFINITY };
   let earliest = Number.POSITIVE_INFINITY;
   let latest = Number.NEGATIVE_INFINITY;
   let longest = Math.max(0, ...sizes);
@@ -646,12 +645,7 @@ function expandSeries(
   widen(
     extent,
     earliest + Math.min(0, ...shifts) - MARGIN,
-    reach.endless
-      ? Number.POSITIVE_INFINITY
-      : Math.max(latest, reach.until) +
-          Math.max(0, ...shifts) +
-          longest +
-          MARGIN,
+    Math.max(latest, reach.until) + Math.max(0, ...shifts) + longest + MARGIN,
   );
   return found;
 }

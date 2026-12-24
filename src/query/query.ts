@@ -118,10 +118,7 @@ export function createQuery({
     let { extent } = found;
     // A counted series shows its end only to a window that reaches it.
     if (extent && same?.extent) {
-      extent = {
-        start: extent.start,
-        end: Math.min(extent.end, same.extent.end),
-      };
+      extent = { ...extent, end: Math.min(extent.end, same.extent.end) };
     }
     entries.set(href, { etag, extent, skip });
     return found;
@@ -222,9 +219,7 @@ export function createQuery({
 
     return {
       events: found.map((f) => f.event),
-      asOf: synced.length
-        ? new Date(synced.reduce((a, b) => Math.min(a, b))).toISOString()
-        : null,
+      asOf: synced.length ? new Date(Math.min(...synced)).toISOString() : null,
       stale: selected.some((c) => isStale(c, at)),
       warnings,
     };
