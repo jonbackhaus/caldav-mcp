@@ -53,12 +53,31 @@ function describe(error: unknown): string {
   return `sync failed: ${error instanceof Error ? error.name : "unknown error"}`;
 }
 
-/** True if the next calendar would fail the same way. */
+/**
+ * True if the answer is about the account, so that no calendar should be tried.
+ * Any other failure may last on one calendar and must not hold up the rest.
+ */
 function endsPass(error: unknown): boolean {
-  if (!(error instanceof CalDavError)) return false;
-  const { status, fromHttp, refused } = error;
-  if (status === undefined) return !refused; // no response
-  return fromHttp && (status === 401 || status === 429 || status >= 500);
+  if (!(error instanceof CalDavError) || !error.fromHttp) return false;
+  return error.status === 401 || error.status === 429;
+}
+
+/** No requests for `ms` after `since`, following `failures` in a row. */
+interface Backoff {
+  since: number;
+  ms: number;
+  failures: number;
+}
+
+/** Retry-After if given, else doubling from a minute up to 30. */
+function backoffAfter(e: unknown, failures: number, since: number): Backoff {
+  const retryAfter = e instanceof CalDavError ? e.retryAfterMs : undefined;
+  const ms =
+    retryAfter === undefined
+      ? Math.min(MINUTE * 2 ** (failures - 1), MAX_BACKOFF)
+      : // The upper limit also keeps it within what setTimeout can do.
+        Math.min(Math.max(retryAfter, MINUTE), DAY);
+  return { since, ms, failures };
 }
 
 export function createSync({
@@ -76,8 +95,9 @@ export function createSync({
   let stopped = false;
   let lastStart: number | undefined;
   /** Set by a failure that ended a pass. */
-  let backoff: { since: number; ms: number } | undefined;
-  let failures = 0;
+  let backoff: Backoff | undefined;
+  /** By calendar id: those whose last sync failed on its own. */
+  const failing = new Map<string, Backoff>();
   let outcome: "starting" | "ok" | "error" = "starting";
   let authFailed = false;
   let lastSuccessfulSyncAt: number | undefined;
@@ -201,7 +221,7 @@ export function createSync({
     }
   }
 
-  /** Returns how many calendars failed; throws what ends the whole pass. */
+  /** Returns how many calendars are failing; throws what ends the pass. */
   async function syncAll(passStart: number): Promise<number> {
     let calendars: CalendarInfo[];
     try {
@@ -214,26 +234,29 @@ export function createSync({
     authFailed = false; // the login worked
     cache.syncCalendars(calendars);
     const present = new Set(calendars.map((c) => c.id));
-    for (const id of reconciled.keys()) {
-      if (!present.has(id)) reconciled.delete(id);
+    for (const kept of [reconciled, failing]) {
+      for (const id of kept.keys()) if (!present.has(id)) kept.delete(id);
     }
 
-    let failed = 0;
     for (const cal of calendars) {
       // stop() can come between two calendars that need no request.
       if (stopped) break;
       if (cal.kind === "subscription") continue;
+      const before = failing.get(cal.id);
+      if (before && within(before.since, before.ms)) continue;
       try {
         await syncCalendar(cal, passStart);
+        failing.delete(cal.id);
       } catch (e) {
         if (stopped || endsPass(e)) throw e;
-        failed++;
+        const failures = (before?.failures ?? 0) + 1;
+        failing.set(cal.id, backoffAfter(e, failures, now()));
         const error = describe(e);
         cache.recordError(cal.id, error);
         log({ level: "error", msg: "calendar sync failed", error });
       }
     }
-    return failed;
+    return failing.size;
   }
 
   /** Backs off, and marks every calendar so that queries show it as stale. */
@@ -241,18 +264,16 @@ export function createSync({
     const known = e instanceof CalDavError ? e : undefined;
     if (known?.fromHttp && known.status === 401) authFailed = true;
     outcome = "error";
-    failures++;
-    const retryAfter = known?.retryAfterMs;
-    let ms = Math.min(MINUTE * 2 ** (failures - 1), MAX_BACKOFF);
-    // The upper limit also keeps the delay within what setTimeout can do.
-    if (retryAfter !== undefined) {
-      ms = Math.min(Math.max(retryAfter, MINUTE), DAY);
-    }
-    if (authFailed) ms = HOUR;
-    backoff = { since: now(), ms };
+    backoff = backoffAfter(e, (backoff?.failures ?? 0) + 1, now());
+    if (authFailed) backoff.ms = HOUR;
 
     const error = describe(e);
-    log({ level: "error", msg: "sync pass failed", error, retryInMs: ms });
+    log({
+      level: "error",
+      msg: "sync pass failed",
+      error,
+      retryInMs: backoff.ms,
+    });
     for (const c of cache.calendars()) {
       if (c.kind === "calendar") cache.recordError(c.id, error);
     }
@@ -262,7 +283,6 @@ export function createSync({
     try {
       const failed = await syncAll(passStart);
       if (stopped) return;
-      failures = 0;
       backoff = undefined;
       outcome = failed ? "error" : "ok";
       if (!failed) lastSuccessfulSyncAt = now();

@@ -149,8 +149,6 @@ const httpError = (status: number, retryAfterMs?: number) =>
 const entryError = (status: number) =>
   new CalDavError(`CalDAV response has a failed entry: HTTP ${status}`, status);
 const offline = () => new CalDavError("CalDAV request failed: TypeError");
-const refused = (message: string) =>
-  new CalDavError(message, undefined, undefined, false, false, true);
 
 let dir: string;
 let cache: Cache;
@@ -546,11 +544,8 @@ describe("one failing calendar", () => {
     ["a 401 on one entry of a 207", entryError(401)],
     ["a 503 on one entry of a 207", entryError(503)],
     ["an unexpected error", new Error(`boom ${id("a")}`)],
-    ["a URL the client can't parse", refused("Malformed CalDAV URL")],
-    [
-      "a request the guard refused",
-      refused("CalDAV request failed: Refused: not an iCloud HTTPS host"),
-    ],
+    ["an HTTP 503", httpError(503)],
+    ["no response", offline()],
   ])("does not stop the others: %s", async (_, error) => {
     const { server, sync } = await synced();
     server.put("a", "new");
@@ -571,34 +566,95 @@ describe("one failing calendar", () => {
     expect(JSON.stringify(logged)).not.toContain(ACCOUNT);
     expect(JSON.stringify(logged)).not.toContain("Secret");
 
-    // No backoff: the next check is only held back by the floor.
+    // A first failure holds the calendar back for only a minute.
     server.clear();
     await later(MINUTE);
     await sync.check();
     expect(names("a")).toEqual(["new", "one"]);
     expect(sync.status().state).toBe("ok");
   });
+
+  /** Makes every sync-collection of the named calendars fail. */
+  function breakCalendars(
+    server: ReturnType<typeof fakeICloud>,
+    broken: string[],
+    error: CalDavError,
+  ) {
+    const works = server.client.syncChanges.getMockImplementation();
+    server.client.syncChanges.mockImplementation(async (url, token) => {
+      if (broken.some((name) => url.endsWith(`/${name}/`))) throw error;
+      return (works as CalDavClient["syncChanges"])(url, token);
+    });
+    const asked = (name: string) =>
+      server.client.syncChanges.mock.calls.filter(([url]) =>
+        url.endsWith(`/${name}/`),
+      ).length;
+    return { asked, repair: () => broken.splice(0) };
+  }
+
+  it("backs off on its own while the others keep their schedule", async () => {
+    const server = fakeICloud("a", "b", "c", "d");
+    for (const cal of ["a", "b", "c", "d"]) server.put(cal, "one");
+    const broken = ["a", "c"];
+    const { asked, repair } = breakCalendars(server, broken, httpError(503));
+    const sync = setup(server, "auto");
+    sync.start();
+    await later(0);
+    expect(names("b")).toEqual(["one"]);
+    expect(names("d")).toEqual(["one"]);
+
+    for (let i = 0; i < 24; i++) {
+      server.put("d", `new${i}`);
+      await later(5 * MINUTE);
+      expect(names("d")).toContain(`new${i}`);
+      // Also while the calendar is only waiting, nothing claims to be well.
+      expect(sync.status().state).toBe("error");
+      expect(cached("a").lastError).toBeDefined();
+    }
+    // Two hours: at 0, 5, 10, 15, 25 minutes, then every 30.
+    expect(asked("a")).toBeLessThanOrEqual(9);
+    expect(asked("a")).toBeGreaterThanOrEqual(7);
+
+    repair();
+    await later(35 * MINUTE);
+    expect(names("a")).toEqual(["one"]);
+    expect(cached("a").lastError).toBeUndefined();
+    expect(sync.status().state).toBe("ok");
+  });
+
+  it("is left alone for as long as Retry-After says", async () => {
+    const { server, sync } = await synced();
+    server.put("a", "new");
+    const error = httpError(503, 2 * HOUR);
+    const { asked } = breakCalendars(server, ["a"], error);
+    await sync.check();
+    await later(2 * HOUR - 1);
+    await sync.check();
+    expect(asked("a")).toBe(1);
+    await later(MINUTE);
+    await sync.check();
+    expect(asked("a")).toBe(2);
+  });
 });
 
 describe("a failure that ends the pass", () => {
-  it.each([
-    ["no response", offline()],
-    ["a 429", httpError(429)],
-    ["a 503", httpError(503)],
-  ])("is recorded on every calendar: %s", async (_, error) => {
-    const { server, sync } = await synced();
-    server.put("a", "new");
-    server.put("b", "new");
-    server.client.syncChanges.mockRejectedValueOnce(error);
+  it.each([["a 429", httpError(429)]])(
+    "is recorded on every calendar: %s",
+    async (_, error) => {
+      const { server, sync } = await synced();
+      server.put("a", "new");
+      server.put("b", "new");
+      server.client.syncChanges.mockRejectedValueOnce(error);
 
-    await expect(sync.check()).resolves.toBeUndefined();
+      await expect(sync.check()).resolves.toBeUndefined();
 
-    expect(server.client.syncChanges).toHaveBeenCalledOnce();
-    expect(cached("a").lastError).toBe(error.message);
-    expect(cached("b").lastError).toBe(error.message);
-    expect(names("a")).toEqual(["one"]);
-    expect(sync.status().state).toBe("error");
-  });
+      expect(server.client.syncChanges).toHaveBeenCalledOnce();
+      expect(cached("a").lastError).toBe(error.message);
+      expect(cached("b").lastError).toBe(error.message);
+      expect(names("a")).toEqual(["one"]);
+      expect(sync.status().state).toBe("error");
+    },
+  );
 
   it("includes any failure of the home listing", async () => {
     const { server, sync } = await synced();
