@@ -6,7 +6,11 @@
  * silently truncates). See ADR-0001 D7 and D8.
  */
 import { type DAVResponse, davRequest, propfind, syncCollection } from "tsdav";
-import { createGuardedFetch, GuardError } from "./guarded-fetch.js";
+import {
+  createGuardedFetch,
+  GuardError,
+  type GuardedFetchOptions,
+} from "./guarded-fetch.js";
 
 const SERVER_URL = "https://caldav.icloud.com/";
 const MULTIGET_BATCH = 200;
@@ -69,11 +73,9 @@ export type SyncResult =
       truncated: boolean;
     };
 
-export interface CalDavClientOptions {
+export interface CalDavClientOptions extends GuardedFetchOptions {
   appleId: string;
   appPassword: string;
-  fetch?: typeof fetch;
-  minIntervalMs?: number;
 }
 
 export type CalDavClient = ReturnType<typeof createCalDavClient>;
@@ -193,38 +195,19 @@ function etagOf(r: DAVResponse): string {
   return etag;
 }
 
-const elementNames = (value: unknown): string[] =>
-  value && typeof value === "object"
-    ? Object.keys(value).filter((k) => !k.startsWith("_"))
-    : [];
-
 function supportsEvents(componentSet: unknown): boolean {
   // RFC 4791 5.2.3: without the property, every component is supported.
-  const { comp } = (componentSet ?? {}) as {
-    comp?: { _attributes?: { name?: string } } | object[];
-  };
-  if (!comp) return true;
-  return [comp]
-    .flat()
-    .some(
-      (c) =>
-        (c as { _attributes?: { name?: string } })._attributes?.name ===
-        "VEVENT",
-    );
+  type Comp = { _attributes?: { name?: string } };
+  const { comp } = (componentSet ?? {}) as { comp?: Comp | Comp[] };
+  return !comp || [comp].flat().some((c) => c._attributes?.name === "VEVENT");
 }
 
 export function createCalDavClient({
   appleId,
   appPassword,
-  fetch: send,
-  minIntervalMs,
+  ...guardOptions
 }: CalDavClientOptions) {
-  const davFetch = requireMultistatus(
-    createGuardedFetch({
-      ...(send && { fetch: send }),
-      ...(minIntervalMs !== undefined && { minIntervalMs }),
-    }),
-  );
+  const davFetch = requireMultistatus(createGuardedFetch(guardOptions));
   // Built here because tsdav's helper writes the Apple ID to its debug log.
   const headers = {
     authorization: `Basic ${Buffer.from(`${appleId}:${appPassword}`).toString("base64")}`,
@@ -281,10 +264,10 @@ export function createCalDavClient({
         if (props.resourcetype === undefined) {
           throw incomplete("a collection without a resourcetype");
         }
-        const types = elementNames(props.resourcetype);
-        const subscribed = types.includes("subscribed");
+        const types = Object(props.resourcetype) as object;
+        const subscribed = "subscribed" in types;
         if (
-          !(subscribed || types.includes("calendar")) ||
+          !(subscribed || "calendar" in types) ||
           !supportsEvents(props.supportedCalendarComponentSet)
         ) {
           return [];

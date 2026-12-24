@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { CalDavError, createCalDavClient } from "./client.js";
+import {
+  type CalDavClient,
+  CalDavError,
+  createCalDavClient,
+} from "./client.js";
 
 const ACCOUNT = "1234567890";
 const HOME = `https://p42-caldav.icloud.com/${ACCOUNT}/calendars/`;
@@ -458,13 +462,11 @@ describe("fetchResources", () => {
 
 describe("failures", () => {
   const calls = {
-    discover: (c: ReturnType<typeof setup>["client"]) => c.discover(),
-    listCalendars: (c: ReturnType<typeof setup>["client"]) =>
-      c.listCalendars(HOME),
-    syncChanges: (c: ReturnType<typeof setup>["client"]) =>
-      c.syncChanges(CAL, "t"),
-    listEtags: (c: ReturnType<typeof setup>["client"]) => c.listEtags(CAL),
-    fetchResources: (c: ReturnType<typeof setup>["client"]) =>
+    discover: (c: CalDavClient) => c.discover(),
+    listCalendars: (c: CalDavClient) => c.listCalendars(HOME),
+    syncChanges: (c: CalDavClient) => c.syncChanges(CAL, "t"),
+    listEtags: (c: CalDavClient) => c.listEtags(CAL),
+    fetchResources: (c: CalDavClient) =>
       c.fetchResources(CAL, [`${SELF}a.ics`]),
   };
 
