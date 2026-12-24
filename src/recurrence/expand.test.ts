@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import ICAL from "ical.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ExpandError, expandIcs } from "./expand.js";
 
 const NEW_YORK = "America/New_York";
@@ -403,13 +403,19 @@ describe("unusable input", () => {
     expect(String((error as ExpandError).stack)).not.toContain(SECRET);
   });
 
-  it.each([
-    "FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30",
-    "FREQ=SECONDLY;BYMONTH=2;BYMONTHDAY=30",
-    "FREQ=DAILY;INTERVAL=2000000000",
-  ])("gives up on %s instead of hanging", { timeout: 20_000 }, (rule) => {
+  it("gives up on a rule that walks on without matching", () => {
+    const rule = "FREQ=SECONDLY;BYMONTH=2;BYMONTHDAY=30";
     const ics = event("DTSTART:20261007T120000Z", `RRULE:${rule}`);
     expect(failure(ics)).toBeInstanceOf(ExpandError);
+  });
+
+  it.each([
+    "FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30",
+    "FREQ=DAILY;INTERVAL=2000000000",
+    "FREQ=YEARLY;INTERVAL=2000000000",
+  ])("stops at the window's end for %s", (rule) => {
+    const ics = event("DTSTART:20261007T120000Z", `RRULE:${rule}`);
+    expect(expand(ics)).toHaveLength(1);
   });
 
   it("returns only the first instance of a yearly rule that never matches", () => {
@@ -418,5 +424,547 @@ describe("unusable input", () => {
       "RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30",
     );
     expect(expand(ics)).toHaveLength(1);
+  });
+});
+
+describe("recurrence rules (RFC 5545 3.3.10)", () => {
+  const WIDE = range("2025-01-01T00:00:00Z", "2030-01-01T00:00:00Z");
+  /** The UTC dates a rule gives, up to `to`. */
+  const dates = (dtstart: string, rule: string, from: string, to: string) =>
+    expand(
+      event(`DTSTART:${dtstart}T120000Z`, `RRULE:${rule}`),
+      range(`${from}T00:00:00Z`, `${to}T00:00:00Z`),
+    ).map((o) => o.start.slice(0, 10));
+
+  it("ignores a February 29 that does not exist", () => {
+    const ics = event("DTSTART;VALUE=DATE:20240229", "RRULE:FREQ=YEARLY");
+    const year = range("2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z");
+    expect(expand(ics, year)).toEqual([]);
+    expect(expand(ics, WIDE).map((o) => o.start)).toEqual(["2028-02-29"]);
+  });
+
+  it.each([
+    [
+      "FREQ=YEARLY;BYMONTH=1,6,12;BYMONTHDAY=31",
+      "20260131",
+      ["2026-01-31", "2026-12-31", "2027-01-31", "2027-12-31"],
+    ],
+    [
+      "FREQ=YEARLY;INTERVAL=3;BYMONTH=2,8;BYMONTHDAY=-1",
+      "20260228",
+      // 2027 is not in the interval.
+      ["2026-02-28", "2026-08-31"],
+    ],
+    [
+      "FREQ=YEARLY;BYMONTH=1,4,7,10;BYMONTHDAY=31",
+      "20260131",
+      [
+        "2026-01-31",
+        "2026-07-31",
+        "2026-10-31",
+        "2027-01-31",
+        "2027-07-31",
+        "2027-10-31",
+      ],
+    ],
+    [
+      "FREQ=MONTHLY;BYMONTH=3,6,9,12;BYDAY=3FR;COUNT=3",
+      "20260619",
+      ["2026-06-19", "2026-09-18", "2026-12-18"],
+    ],
+    [
+      "FREQ=MONTHLY;BYMONTH=12,1;BYMONTHDAY=15",
+      "20260115",
+      ["2026-01-15", "2026-12-15", "2027-01-15", "2027-12-15"],
+    ],
+    [
+      "FREQ=MONTHLY;INTERVAL=5;BYMONTH=1,6,11",
+      "20260115",
+      ["2026-01-15", "2026-06-15", "2026-11-15"],
+    ],
+    [
+      "FREQ=WEEKLY;BYDAY=MO,WE,FR;BYSETPOS=-1;COUNT=3",
+      "20260102",
+      ["2026-01-02", "2026-01-09", "2026-01-16"],
+    ],
+    [
+      "FREQ=MONTHLY;BYMONTHDAY=10,20;BYSETPOS=2;COUNT=3",
+      "20260120",
+      ["2026-01-20", "2026-02-20", "2026-03-20"],
+    ],
+    [
+      "FREQ=YEARLY;BYMONTH=3,9;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=3",
+      "20260930",
+      ["2026-09-30", "2027-09-30"],
+    ],
+    [
+      "FREQ=MONTHLY;BYDAY=2SA,1FR;BYSETPOS=-2;COUNT=3",
+      "20250704",
+      // July, August and September 2025.
+      ["2025-07-04", "2025-08-01", "2025-09-05"],
+    ],
+    [
+      "FREQ=YEARLY;BYWEEKNO=20;COUNT=3",
+      "20260511",
+      ["2026-05-11", "2027-05-17"],
+    ],
+    [
+      "FREQ=YEARLY;BYWEEKNO=20;BYDAY=MO;COUNT=3",
+      "20260511",
+      ["2026-05-11", "2027-05-17"],
+    ],
+    [
+      "FREQ=YEARLY;BYWEEKNO=1;BYDAY=MO;COUNT=3",
+      "20251229",
+      ["2025-12-29", "2027-01-04"],
+    ],
+    [
+      "FREQ=YEARLY;BYMONTHDAY=1;COUNT=3",
+      "20261001",
+      ["2026-10-01", "2026-11-01", "2026-12-01"],
+    ],
+    [
+      "FREQ=YEARLY;BYDAY=20MO;COUNT=3",
+      "20260518",
+      ["2026-05-18", "2027-05-17"],
+    ],
+    [
+      "FREQ=YEARLY;BYMONTH=1;BYDAY=SU;BYMONTHDAY=-7,-6,-5,-4,-3,-2,-1;COUNT=3",
+      "20260125",
+      ["2026-01-25", "2027-01-31"],
+    ],
+    [
+      "FREQ=YEARLY;BYYEARDAY=1,-1;COUNT=3",
+      "20260101",
+      ["2026-01-01", "2026-12-31", "2027-01-01"],
+    ],
+    [
+      "FREQ=DAILY;BYMONTHDAY=-1;COUNT=3",
+      "20260131",
+      ["2026-01-31", "2026-02-28", "2026-03-31"],
+    ],
+    // DTSTART counts towards COUNT even when the rule does not match it.
+    ["FREQ=WEEKLY;BYDAY=FR;COUNT=2", "20260101", ["2026-01-01", "2026-01-02"]],
+  ])("computes %s", (rule, dtstart, expected) => {
+    expect(dates(dtstart, rule, "2025-01-01", "2028-01-01")).toEqual(expected);
+  });
+
+  it("keeps every time of day in a BYHOUR list", () => {
+    const ics = event(
+      "DTSTART:20260104T080000Z",
+      "RRULE:FREQ=YEARLY;BYMONTH=1;BYDAY=SU;BYHOUR=8,9;COUNT=4",
+    );
+    expect(expand(ics, WIDE).map((o) => o.start.slice(0, 16))).toEqual([
+      "2026-01-04T08:00",
+      "2026-01-04T09:00",
+      "2026-01-11T08:00",
+      "2026-01-11T09:00",
+    ]);
+  });
+
+  it("expands rules finer than a day", () => {
+    const ics = event(
+      "DTSTART:20261007T220000Z",
+      "RRULE:FREQ=HOURLY;INTERVAL=2;BYMINUTE=0,30;COUNT=5",
+    );
+    expect(expand(ics).map((o) => o.start.slice(8, 16))).toEqual([
+      "07T22:00",
+      "07T22:30",
+      "08T00:00",
+      "08T00:30",
+      "08T02:00",
+    ]);
+  });
+
+  it.each([
+    "FREQ=MONTHLY;BYWEEKNO=2",
+    "FREQ=MONTHLY;BYYEARDAY=2",
+    "FREQ=WEEKLY;BYMONTHDAY=2",
+    "FREQ=WEEKLY;BYDAY=2MO",
+    "FREQ=YEARLY;BYWEEKNO=2;BYDAY=1MO",
+    "FREQ=MONTHLY;BYMONTHDAY=0",
+    "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=0",
+    "FREQ=DAILY;BYSECOND=60",
+    "FREQ=YEARLY;RSCALE=CHINESE",
+  ])("refuses %s", (rule) => {
+    const ics = event("DTSTART:20261007T120000Z", `RRULE:${rule}`);
+    expect(() => expand(ics)).toThrow(ExpandError);
+  });
+
+  it("accepts a trailing semicolon", () => {
+    const ics = event("DTSTART:20261007T120000Z", "RRULE:FREQ=DAILY;COUNT=2;");
+    expect(expand(ics)).toHaveLength(2);
+  });
+});
+
+describe("DURATION and end", () => {
+  const ends = (...lines: string[]) =>
+    expand(event(...lines)).map((o) => [o.start, o.end]);
+
+  it("applies a DURATION in days as a nominal length to every instance", () => {
+    expect(
+      ends(
+        "DTSTART;TZID=America/New_York:20261024T090000",
+        "DURATION:P1D",
+        "RRULE:FREQ=WEEKLY;COUNT=2",
+      )[1],
+    ).toEqual(["2026-10-31T09:00:00-04:00", "2026-11-01T09:00:00-05:00"]);
+    expect(
+      ends(
+        "DTSTART;TZID=America/New_York:20261031T090000",
+        "DURATION:P1D",
+        "RRULE:FREQ=WEEKLY;COUNT=2",
+      )[1],
+    ).toEqual(["2026-11-07T09:00:00-05:00", "2026-11-08T09:00:00-05:00"]);
+  });
+
+  it("does the same for a THISANDFUTURE length and an RDATE period", () => {
+    const ics = calendar(
+      ...vevent(
+        "DTSTART;TZID=America/New_York:20261024T090000",
+        "DURATION:PT1H",
+        "RRULE:FREQ=WEEKLY;COUNT=2",
+      ),
+      ...vevent(
+        "RECURRENCE-ID;RANGE=THISANDFUTURE:20261024T130000Z",
+        "DTSTART;TZID=America/New_York:20261024T090000",
+        "DURATION:P1D",
+      ),
+    );
+    expect(expand(ics)[1]?.end).toBe("2026-11-01T09:00:00-05:00");
+    const period = ends(
+      "DTSTART;TZID=America/New_York:20261001T090000",
+      "DURATION:PT1H",
+      "RDATE;VALUE=PERIOD;TZID=America/New_York:20261031T090000/P1D",
+    );
+    expect(period[1]?.[1]).toBe("2026-11-01T09:00:00-05:00");
+  });
+
+  it("ends in the second pass of a repeated hour", () => {
+    const [o] = expand(
+      event("DTSTART;TZID=America/New_York:20261101T003000", "DURATION:PT2H"),
+    );
+    expect(o?.end).toBe("2026-11-01T01:30:00-05:00");
+    expect((o?.endMs ?? 0) - (o?.startMs ?? 0)).toBe(2 * 3_600_000);
+  });
+
+  it.each(["DTEND:20261006T130000Z", "DURATION:-P1D"])(
+    "keeps an event that ends before it starts: %s",
+    (end) => {
+      const day = range("2026-10-07T04:00:00Z", "2026-10-08T04:00:00Z");
+      expect(
+        expand(event("DTSTART:20261007T120000Z", end), day).map((o) => [
+          o.start,
+          o.end,
+        ]),
+      ).toEqual([["2026-10-07T12:00:00+00:00", "2026-10-07T12:00:00+00:00"]]);
+    },
+  );
+
+  it("keeps a series whose DTEND is long before its start", () => {
+    const ics = event(
+      "DTSTART:20261001T120000Z",
+      "DTEND:20250101T120000Z",
+      "RRULE:FREQ=DAILY",
+    );
+    const day = range("2026-10-20T00:00:00Z", "2026-10-21T00:00:00Z");
+    expect(expand(ics, day)).toHaveLength(1);
+  });
+});
+
+describe("local times on a zoned series", () => {
+  const CHICAGO = "DTSTART;TZID=America/Chicago:20261026T180000";
+
+  it("reads UNTIL without Z in the series' zone", () => {
+    const ics = event(CHICAGO, "RRULE:FREQ=WEEKLY;UNTIL=20261102T180000");
+    expect(expand(ics)).toHaveLength(2);
+    const daily = event(
+      "DTSTART;TZID=America/Los_Angeles:20261007T180000",
+      "RRULE:FREQ=DAILY;UNTIL=20261009T180000",
+    );
+    expect(expand(daily)).toHaveLength(3);
+  });
+
+  it.each([
+    ["EXDATE:20261102T180000", ["10-26T18"]],
+    ["RDATE:20261104T180000", ["10-26T18", "11-02T18", "11-04T18"]],
+  ])("reads %s in the series' zone", (line, expected) => {
+    const ics = event(CHICAGO, "RRULE:FREQ=WEEKLY;COUNT=2", line);
+    expect(expand(ics).map((o) => o.start.slice(5, 13))).toEqual(expected);
+  });
+
+  it("reads RECURRENCE-ID and DTEND in the series' zone", () => {
+    const ics = calendar(
+      ...vevent(CHICAGO, "DTEND:20261026T190000", "RRULE:FREQ=WEEKLY;COUNT=2"),
+      ...vevent(
+        "RECURRENCE-ID:20261102T180000",
+        "DTSTART;TZID=America/Chicago:20261103T180000",
+      ),
+    );
+    expect(expand(ics).map((o) => [o.start, o.end])).toEqual([
+      ["2026-10-26T18:00:00-05:00", "2026-10-26T19:00:00-05:00"],
+      ["2026-11-03T18:00:00-06:00", "2026-11-03T18:00:00-06:00"],
+    ]);
+  });
+});
+
+describe("VTIMEZONE", () => {
+  const observance = (
+    kind: string,
+    from: string,
+    to: string,
+    ...at: string[]
+  ) => [
+    `BEGIN:${kind}`,
+    `TZOFFSETFROM:${from}`,
+    `TZOFFSETTO:${to}`,
+    ...at,
+    `END:${kind}`,
+  ];
+  const defined = (tzid: string, ...parts: string[][]) => [
+    "BEGIN:VTIMEZONE",
+    `TZID:${tzid}`,
+    ...parts.flat(),
+    "END:VTIMEZONE",
+  ];
+  const startsAt = (tz: string[], at: string, tzid = "Synthetic") =>
+    expand(
+      calendar(...tz, ...vevent(`DTSTART;TZID=${tzid}:${at}`)),
+      range("2025-01-01T00:00:00Z", "2028-01-01T00:00:00Z"),
+    )[0]?.start;
+
+  it("reads every value of an RDATE, and DTSTART as an onset", () => {
+    const tz = defined(
+      "Synthetic",
+      observance(
+        "DAYLIGHT",
+        "-0500",
+        "-0400",
+        "DTSTART:20240310T020000",
+        "RDATE:20250309T020000,20260308T020000",
+      ),
+      observance(
+        "STANDARD",
+        "-0400",
+        "-0500",
+        "DTSTART:20241103T020000",
+        "RDATE:20251102T020000,20261101T020000",
+      ),
+    );
+    expect(startsAt(tz, "20260601T120000")).toBe("2026-06-01T12:00:00-04:00");
+    expect(startsAt(tz, "20261201T120000")).toBe("2026-12-01T12:00:00-05:00");
+    expect(startsAt(tz, "20250101T120000")).toBe("2025-01-01T12:00:00-05:00");
+    expect(startsAt(tz, "20240601T120000")).toBeUndefined();
+  });
+
+  it("stops a zone rule at its UTC UNTIL", () => {
+    const tz = defined(
+      "Synthetic",
+      observance("STANDARD", "+0100", "+0100", "DTSTART:20200101T000000"),
+      observance(
+        "DAYLIGHT",
+        "+0100",
+        "+0200",
+        "DTSTART:20200329T020000",
+        "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU;UNTIL=20260329T010000Z",
+      ),
+      observance(
+        "STANDARD",
+        "+0200",
+        "+0100",
+        "DTSTART:20201025T030000",
+        "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU",
+      ),
+    );
+    expect(startsAt(tz, "20260601T120000")).toBe("2026-06-01T12:00:00+02:00");
+    expect(startsAt(tz, "20270601T120000")).toBe("2027-06-01T12:00:00+01:00");
+  });
+
+  it.each(["DTSTART", "TZOFFSETFROM", "TZOFFSETTO"])(
+    "resolves by name when an observance has no %s",
+    (missing) => {
+      const parts = observance(
+        "STANDARD",
+        "+0300",
+        "+0300",
+        "DTSTART:19700101T000000",
+      ).filter((line) => !line.startsWith(missing));
+      const named = defined("America/New_York", parts);
+      expect(startsAt(named, "20261007T010000", "America/New_York")).toBe(
+        "2026-10-07T01:00:00-04:00",
+      );
+      const unnamed = defined("Synthetic", parts);
+      expect(() => startsAt(unnamed, "20261007T010000")).toThrow(ExpandError);
+    },
+  );
+});
+
+describe("never a silent omission (AC5)", () => {
+  const at = "DTSTART:20261007T120000Z";
+
+  it.each(["BEGIN:VEVENT ", "BEGIN:vevent\t"])(
+    "reads %j as a VEVENT",
+    (begin) => {
+      const ics = calendar(...vevent(at), ...vevent(at)).replace(
+        "BEGIN:VEVENT",
+        begin,
+      );
+      expect(expand(ics)).toHaveLength(2);
+    },
+  );
+
+  it.each([
+    [
+      "a BEGIN with a parameter",
+      calendar(...vevent(at), "BEGIN;X=1:VEVENT", "UID:b", at, "END:VEVENT"),
+    ],
+    [
+      "a nested VEVENT",
+      calendar("BEGIN:VEVENT", "UID:a", at, ...vevent(at), "END:VEVENT"),
+    ],
+    [
+      "an END that matches no BEGIN",
+      calendar("BEGIN:VEVENT", "UID:a", at, "END:VALARM"),
+    ],
+  ])("throws for %s", (_, ics) => {
+    expect(() => expand(ics)).toThrow(ExpandError);
+  });
+
+  it.each([
+    "DTSTART:20260231T120000Z",
+    "DTSTART:20261345T120000Z",
+    "DTSTART:20261007T120000+0900",
+    "DTSTART:20261007T250000Z",
+    "DTSTART;VALUE=DATE:20260230",
+    "DTSTART;TZID=America/Chicago:20261007T126000",
+  ])("throws for %s", (line) => {
+    expect(() => expand(event(line))).toThrow(ExpandError);
+  });
+
+  it.each([
+    "DTEND:20261131T120000Z",
+    "EXDATE:20261007T120000Z,20261131T120000Z",
+    "RDATE;VALUE=PERIOD:20261007T120000Z/20261131T120000Z",
+    "RRULE:FREQ=DAILY;UNTIL=20261131T120000Z",
+    "RECURRENCE-ID:20261131T120000Z",
+  ])("throws for %s", (line) => {
+    expect(() => expand(event(at, line))).toThrow(ExpandError);
+  });
+
+  it("validates a date on a folded line with a quoted parameter", () => {
+    const ics = event('DTSTART;X-NOTE="a:b;c":202610', " 07T120000Z");
+    expect(expand(ics)[0]?.start).toBe("2026-10-07T12:00:00+00:00");
+  });
+
+  const weekly = vevent(
+    "DTSTART;TZID=America/New_York:20261005T180000",
+    "RRULE:FREQ=WEEKLY;COUNT=4",
+  );
+
+  it("resolves a date-only THISANDFUTURE id to that day's instance", () => {
+    const ics = calendar(
+      ...weekly,
+      ...vevent(
+        "RECURRENCE-ID;VALUE=DATE;RANGE=THISANDFUTURE:20261012",
+        "DTSTART;TZID=America/New_York:20261012T190000",
+      ),
+    );
+    expect(expand(ics).map((o) => o.start.slice(5, 16))).toEqual([
+      "10-05T18:00",
+      "10-12T19:00",
+      "10-19T19:00",
+      "10-26T19:00",
+    ]);
+  });
+
+  it("throws for a date-only id on a series with several times a day", () => {
+    const ics = calendar(
+      ...vevent("DTSTART:20261005T080000Z", "RRULE:FREQ=HOURLY;COUNT=4"),
+      ...vevent(
+        "RECURRENCE-ID;VALUE=DATE:20261005",
+        "DTSTART:20261005T190000Z",
+      ),
+    );
+    expect(() => expand(ics)).toThrow(ExpandError);
+  });
+
+  const version = (hour: number, ...lines: string[]) =>
+    vevent(
+      "RECURRENCE-ID:20261007T120000Z",
+      `DTSTART:20261007T${hour}0000Z`,
+      ...lines,
+    );
+  const newer = version(15, "SEQUENCE:5", "DTSTAMP:20260101T000000Z");
+  const older = version(16, "SEQUENCE:1", "DTSTAMP:20260301T000000Z");
+  const early = version(15, "DTSTAMP:20260201T000000Z");
+  const earlier = version(16, "DTSTAMP:20260101T000000Z");
+
+  it.each([
+    ["SEQUENCE, newer first", [...newer, ...older]],
+    ["SEQUENCE, newer last", [...older, ...newer]],
+    ["DTSTAMP, newer first", [...early, ...earlier]],
+  ])("keeps the newer of two overrides by %s", (_, overrides) => {
+    const ics = calendar(
+      ...vevent(at, "RRULE:FREQ=DAILY;COUNT=1"),
+      ...overrides,
+    );
+    expect(expand(ics).map((o) => o.start)).toEqual([
+      "2026-10-07T15:00:00+00:00",
+    ]);
+  });
+});
+
+describe("bounds", () => {
+  const series = (count: number) =>
+    calendar(
+      ...Array.from({ length: count }, (_, i) => [
+        "BEGIN:VEVENT",
+        `UID:${i}`,
+        "DTSTART:20261007T120000Z",
+        "RRULE:FREQ=SECONDLY;COUNT=99999",
+        "END:VEVENT",
+      ]).flat(),
+    );
+
+  it("shares one instance budget across the whole text", () => {
+    expect(() => expand(series(3))).toThrow(ExpandError);
+  });
+
+  it("charges one step for each instance of a rule finer than a day", () => {
+    const ics = event(
+      "DTSTART:20261007T120000Z",
+      "RRULE:FREQ=SECONDLY;COUNT=200000",
+    );
+    expect(expand(ics)).toHaveLength(200_000);
+  });
+
+  it("refuses a rule with more times per day than the budget", () => {
+    const all = (n: number) => Array.from({ length: n }, (_, i) => i).join();
+    const ics = event(
+      "DTSTART:20260101T000000Z",
+      `RRULE:FREQ=YEARLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;BYHOUR=${all(24)};` +
+        `BYMINUTE=${all(60)};BYSECOND=${all(60)}`,
+    );
+    expect(() => expand(ics)).toThrow(ExpandError);
+  });
+
+  it("cuts off work that never returns", { timeout: 20_000 }, () => {
+    const spy = vi
+      .spyOn(Intl.DateTimeFormat.prototype, "formatToParts")
+      .mockImplementation(() => {
+        for (;;);
+      });
+    const ics = event("DTSTART;TZID=Europe/Paris:20261007T120000");
+    expect(() => expand(ics)).toThrow(ExpandError);
+    spy.mockRestore();
+  });
+
+  it("caches one formatter for a zone name in any letter case", () => {
+    const spy = vi.spyOn(Intl, "DateTimeFormat");
+    for (const tzid of ["Europe/Oslo", "EUROPE/OSLO", "europe/oslo"]) {
+      expand(event(`DTSTART;TZID=${tzid}:20261007T120000`));
+    }
+    expect(spy.mock.calls.length).toBeLessThanOrEqual(1);
+    spy.mockRestore();
   });
 });
