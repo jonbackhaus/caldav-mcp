@@ -206,6 +206,16 @@ describe("listCalendars", () => {
     ]);
   });
 
+  it("skips a collection that is gone", async () => {
+    const { client } = setup(
+      xml(
+        collection("", "", []) +
+          bare(`/${ACCOUNT}/calendars/own/`, "404 Not Found"),
+      ),
+    );
+    expect(await client.listCalendars(HOME)).toEqual([]);
+  });
+
   it("takes a missing component set to mean every component", async () => {
     const { client } = setup(
       xml(collection("", "", []) + collection("any/", "<c:calendar/>", [])),
@@ -235,6 +245,14 @@ describe("listCalendars", () => {
         item(
           `/${ACCOUNT}/calendars/own/`,
           propstat("<displayname>x</displayname>"),
+        ),
+    ],
+    [
+      "a collection whose properties are all 404",
+      collection("", "", []) +
+        item(
+          `/${ACCOUNT}/calendars/own/`,
+          propstat("<resourcetype/><displayname/>", "404 Not Found"),
         ),
     ],
   ])("fails on %s", async (_, inner) => {
@@ -269,6 +287,25 @@ describe("syncChanges", () => {
       token: "t1",
     });
     expect(request(0).body).toMatch(/sync-token\s*\/>|sync-token><\//);
+  });
+
+  it("fails when the collection itself is gone", async () => {
+    const { client } = setup(
+      xml(`${bare(SELF, "404 Not Found")}<sync-token>t2</sync-token>`),
+    );
+    expect((await failure(client.syncChanges(CAL, "t1"))).status).toBe(404);
+  });
+
+  it("allows a collection that has no etag", async () => {
+    const { client } = setup(
+      xml(
+        `${item(SELF, propstat("<getetag/>", "404 Not Found"))}<sync-token>t2</sync-token>`,
+      ),
+    );
+    expect(await client.syncChanges(CAL, "t1")).toMatchObject({
+      changed: [],
+      deleted: [],
+    });
   });
 
   it("reports truncation", async () => {
@@ -353,6 +390,11 @@ describe("listEtags", () => {
     expect(request(0).headers.get("depth")).toBe("1");
   });
 
+  it("skips a member that is gone", async () => {
+    const { client } = setup(xml(self + bare(`${SELF}a.ics`, "404 Not Found")));
+    expect(await client.listEtags(CAL)).toEqual([]);
+  });
+
   it("returns nothing for an empty calendar", async () => {
     const { client } = setup(xml(self));
     expect(await client.listEtags(CAL)).toEqual([]);
@@ -367,6 +409,15 @@ describe("listEtags", () => {
           `${SELF}a.ics`,
           propstat("<resourcetype/>"),
           propstat("<getetag/>", "404 Not Found"),
+        ),
+    ],
+    [
+      "a member whose properties are all 404",
+      self +
+        item(`${SELF}a.ics`, etag("1")) +
+        item(
+          `${SELF}b.ics`,
+          propstat("<getetag/><resourcetype/>", "404 Not Found"),
         ),
     ],
     ["a member error", self + bare(`${SELF}a.ics`, "503 Unavailable")],

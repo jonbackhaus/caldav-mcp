@@ -189,6 +189,12 @@ function entries(
   };
 }
 
+/**
+ * A bare 404. tsdav also reports status 404 for an entry whose properties all
+ * failed with 404, and that entry still exists.
+ */
+const isGone = (r: DAVResponse) => r.status === 404 && !r.propStats?.length;
+
 function etagOf(r: DAVResponse): string {
   const etag = text(r.props?.getetag);
   if (!etag) throw incomplete("a resource without an etag");
@@ -259,7 +265,7 @@ export function createCalDavClient({
         throw incomplete("no entry for the calendar home");
       }
       return list.flatMap((r) => {
-        if (r.status === 404) return [];
+        if (isGone(r)) return [];
         const props = r.props ?? {};
         if (props.resourcetype === undefined) {
           throw incomplete("a collection without a resourcetype");
@@ -326,10 +332,12 @@ export function createCalDavClient({
       const deleted: string[] = [];
       for (const r of list) {
         // A changed collection also lists itself.
-        if (isSelf(r)) continue;
+        if (isSelf(r)) {
+          if (isGone(r)) throw incomplete("a collection that is gone", 404);
+          continue;
+        }
         const href = resolve(r.href, url).pathname;
-        // A deletion has a status and no properties.
-        if (r.status === 404 && !r.propStats?.length) deleted.push(href);
+        if (isGone(r)) deleted.push(href);
         else changed.push({ href, etag: etagOf(r) });
       }
       return {
@@ -352,7 +360,7 @@ export function createCalDavClient({
         throw incomplete("no entry for the collection");
       }
       return list
-        .filter((r) => r.status !== 404 && pathKey(r.href, url) !== self)
+        .filter((r) => !isGone(r) && pathKey(r.href, url) !== self)
         .map((r) => ({
           href: resolve(r.href, url).pathname,
           etag: etagOf(r),
