@@ -113,12 +113,11 @@ function ianaZone(tzid: string): Zone | undefined {
     }
     formats.set(tzid, format);
   }
-  const parts = format;
   return {
     name: tzid,
     offsetAt(instant) {
       const p: Record<string, number> = {};
-      for (const { type, value } of parts.formatToParts(instant)) {
+      for (const { type, value } of format.formatToParts(instant)) {
         p[type] = Number(value);
       }
       const wall = Date.UTC(
@@ -170,7 +169,6 @@ function definedZone(component: ICAL.Component, name: string | null): Zone {
     }
   }
   const zone = new ICAL.Timezone({ component, tzid: "resource" });
-  const changes = (): Change[] => zone.changes as Change[];
   const at = (c: Change) =>
     Date.UTC(c.year, c.month - 1, c.day, c.hour, c.minute, c.second);
   return {
@@ -178,7 +176,7 @@ function definedZone(component: ICAL.Component, name: string | null): Zone {
     offsetAt(instant) {
       // Makes ical.js compute the transitions up to this year. They are in UTC.
       zone.utcOffset(timeOf(instant, false));
-      const all = changes();
+      const all = zone.changes as Change[];
       const last = all.findLast((c) => at(c) <= instant);
       return (last?.utcOffset ?? all[0]?.prevUtcOffset ?? 0) * 1000;
     },
@@ -367,21 +365,14 @@ function occurrence(
 
 /** Identifies an instance of a series, however its time was written. */
 function keyOf(m: Moment, series: Moment): string {
-  if (series.isDate) return dateOf(m.wall);
-  return m.isDate ? dateOf(m.wall) : new Date(instant(m)).toISOString();
+  return series.isDate || m.isDate
+    ? dateOf(m.wall)
+    : new Date(instant(m)).toISOString();
 }
 
 interface Override extends Vevent {
   id: Moment;
   future: boolean;
-}
-
-/** A RANGE=THISANDFUTURE override, as a change to later instances. */
-interface Change0 {
-  from: number;
-  shift: number;
-  length: number;
-  event: Override;
 }
 
 /** An instance the series generates, as a wall time in the series' zone. */
@@ -450,7 +441,8 @@ function expandSeries(
   const { start } = master;
   const length = lengthOf(master);
 
-  const changes: Change0[] = [...overrides.values()]
+  // RANGE=THISANDFUTURE overrides, as changes to later instances.
+  const changes = [...overrides.values()]
     .filter((o) => o.future)
     .map((event) => {
       const at = instant(event.id);
