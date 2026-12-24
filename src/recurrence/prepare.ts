@@ -106,14 +106,19 @@ export function split(ics: string): Parts {
   let afterEvent = 0;
   /** A broken event's UID, where its damage kept it from the right depth. */
   let spare: string | undefined;
+  /** Calendars begun inside an event, whose ends are not the text's. */
+  let pasted = 0;
   const spoil = () => {
     const event = parts.events.at(-1);
     if (!event) return;
     event.broken = true;
     event.uid ??= spare;
   };
-  for (const line of ics.replace(/\r?\n[ \t]/g, "").split(/\r?\n/)) {
-    if (!line) continue;
+  const lines = ics
+    .replace(/\r?\n[ \t]/g, "")
+    .split(/\r?\n/)
+    .filter((line) => line);
+  for (const [i, line] of lines.entries()) {
     const name = nameOf(line);
     if (name !== "BEGIN" && name !== "END") {
       if (!open.length) throw unusable();
@@ -130,12 +135,21 @@ export function split(ics: string): Parts {
     const component = /^(?:BEGIN|END):\s*([A-Z0-9-]+)\s*$/i
       .exec(line)?.[1]
       ?.toUpperCase();
+    if (name === "END" && component === "VCALENDAR" && i < lines.length - 1) {
+      // Inside an event, or closing a calendar pasted into one.
+      if (open[1] === "VEVENT" || pasted > 0) {
+        pasted = Math.max(0, pasted - 1);
+        spoil();
+        continue;
+      }
+    }
     if (open[1] === "VEVENT") {
       const next = name === "BEGIN" && component === "VEVENT";
       const unmatched = name === "END" && component !== open.at(-1);
       const nested = name === "BEGIN" && component === "VCALENDAR";
       if (!component || next || unmatched || nested) {
         spoil();
+        if (nested) pasted++;
         if (next || (unmatched && component === "VCALENDAR")) {
           open.length = 1;
           block = parts.rest;

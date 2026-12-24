@@ -1089,10 +1089,66 @@ describe("one unreadable event among others (D5)", () => {
     ["an END:VEVENT of its own", broken("END:VEVENT", "SUMMARY:x", "more")],
     ["an alarm without an end", broken("BEGIN:VALARM", "ACTION:DISPLAY")],
     ["a calendar inside", broken("BEGIN:VCALENDAR")],
+    ["an END:VCALENDAR", broken("DESCRIPTION:x", "END:VCALENDAR", "more")],
+    [
+      "an empty calendar pasted in",
+      broken("BEGIN:VCALENDAR", "VERSION:2.0", "END:VCALENDAR"),
+    ],
     ["no END:VEVENT", open("bad")],
   ])("returns the events around %s", (_, bad) => {
     const ics = calendar(...one("a", at), ...bad, ...one("c", at));
     expect(read(ics)).toEqual({ uids: ["a", "c"], unreadable: 1 });
+  });
+
+  it("returns the events around one with a whole calendar pasted in", () => {
+    const pasted = calendar(...one("pasted", at)).split("\r\n");
+    const ics = calendar(
+      ...one("a", at),
+      ...broken(...pasted),
+      ...one("c", at),
+    );
+    // The pasted event can't be told from a real one, so it is counted too.
+    expect(read(ics)).toEqual({ uids: ["a", "c"], unreadable: 2 });
+  });
+
+  it("still refuses a text of several calendars", () => {
+    const ics = [calendar(...one("a", at)), calendar(...one("b", at))];
+    expect(read(ics.join("\r\n"))).toEqual({ uids: [], unreadable: 1 });
+  });
+
+  it("reads series in several zones that end in the year 9999", () => {
+    const zones = ["-0500", "-0600", "-0700"].map((offset, i) => [
+      "BEGIN:VTIMEZONE",
+      `TZID:Zone ${i}`,
+      "BEGIN:STANDARD",
+      "DTSTART:20071104T020000",
+      "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU",
+      `TZOFFSETFROM:${offset}`,
+      `TZOFFSETTO:${offset}`,
+      "END:STANDARD",
+      "BEGIN:DAYLIGHT",
+      "DTSTART:20070311T020000",
+      "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU",
+      `TZOFFSETFROM:${offset}`,
+      `TZOFFSETTO:${offset}`,
+      "END:DAYLIGHT",
+      "END:VTIMEZONE",
+    ]);
+    const series = zones.map((_, i) =>
+      one(
+        `s${i}`,
+        `DTSTART;TZID=Zone ${i}:20261007T120000`,
+        "RRULE:FREQ=WEEKLY;UNTIL=99991231T235959Z",
+      ),
+    );
+    const { unreadable, extent, occurrences } = expandIcs(
+      calendar(...zones.flat(), ...series.flat()),
+      AUTUMN,
+      NEW_YORK,
+    );
+    expect(unreadable).toBe(0);
+    expect(new Set(occurrences.map((o) => o.uid)).size).toBe(3);
+    expect(extent?.end).toBeGreaterThanOrEqual(Date.parse("9999-12-31"));
   });
 
   it("returns the others when the last event has no END:VEVENT", () => {

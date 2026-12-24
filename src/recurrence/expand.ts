@@ -636,7 +636,11 @@ function* instances(
     let stop = last;
     if (until) {
       // UNTIL is usually UTC. Compare it as a wall time in the series' zone.
-      let end = inSeriesZone(moment(until, undefined, zones, start.zone));
+      const written = moment(until, undefined, zones, start.zone);
+      // Far past the window its exact time doesn't matter, and working out the
+      // zone's rules up to a year like 9999 would cost a lot.
+      const far = written.wall - 2 * DAY > last;
+      let end = far ? written.wall + 2 * DAY : inSeriesZone(written);
       if (until.isDate && !start.isDate) end += DAY - 1000;
       reach.until = Math.max(reach.until, end);
       stop = Math.min(stop, end);
