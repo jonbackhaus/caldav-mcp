@@ -8,8 +8,11 @@ import { ExpandError } from "./error.js";
 
 export const DAY = 86_400_000;
 
-/** Counts work against the budget of one expansion, and throws past it. */
-export type Spend = (steps: number) => void;
+/**
+ * Counts work against a budget, and throws past it. `ahead` is work known to
+ * follow: refused now if it can't fit, and counted when done.
+ */
+export type Spend = (steps: number, ahead?: number) => void;
 
 /** UTC midnight. Months and days past the end roll into the next one. */
 export const dayOf = (year: number, month: number, day: number): number =>
@@ -238,6 +241,22 @@ export function* ruleTimes(
     if (freq === "WEEKLY") return range(from, from + 7 * DAY);
     return [Math.floor(from / DAY) * DAY];
   };
+
+  // Every period costs at least a step, and so does every instance COUNT asks
+  // for. A walk that can't fit its budget is refused before it starts.
+  const end = new Date(stop);
+  const years = end.getUTCFullYear() - first.getUTCFullYear();
+  const lastPeriod =
+    freq === "YEARLY"
+      ? Math.floor(years / interval)
+      : freq === "MONTHLY"
+        ? Math.floor(
+            (years * 12 + end.getUTCMonth() - first.getUTCMonth()) / interval,
+          )
+        : Math.floor(
+            (stop - periodStart(0)) / (periodStart(1) - periodStart(0)),
+          );
+  spend(0, count ? Math.min(lastPeriod + 1, count - 1) : lastPeriod + 1);
 
   let total = 1;
   for (let k = 0; ; k++) {

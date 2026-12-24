@@ -2,7 +2,14 @@
 import { createContext, Script } from "node:vm";
 import ICAL from "ical.js";
 import { ExpandError } from "./error.js";
-import { type Block, checked, nameOf, type Parts, split } from "./prepare.js";
+import {
+  type Block,
+  checked,
+  type EventBlock,
+  nameOf,
+  type Parts,
+  split,
+} from "./prepare.js";
 import { DAY, dayOf, ruleTimes, type Spend } from "./rule.js";
 
 export { ExpandError };
@@ -48,9 +55,27 @@ export interface Expansion {
   unreadable: number;
   /** Set only when everything was read. It holds for any window. */
   extent?: Extent;
-  /** Set when the time ran out. Passing it in `skip` avoids paying again. */
-  slow?: string;
 }
+
+/**
+ * Work that failed. It fails again in a window that starts at or before `start`
+ * and ends at or after `end`, which asks for no less.
+ */
+interface Failure {
+  start: number;
+  end: number;
+  /** Set when steps ran out: it needs more than `limit`, having walked `spent`. */
+  steps?: { limit: number; spent: number };
+}
+
+/** What failed in one text, so that it is not paid for again. */
+export type Failures = Map<string, Failure>;
+
+/** Parsing is the same for every window. */
+const IN_ANY_WINDOW: Failure = {
+  start: Number.POSITIVE_INFINITY,
+  end: Number.NEGATIVE_INFINITY,
+};
 
 /** False only if no occurrence within `extent` can overlap the window. */
 export const mayOverlap = (extent: Extent, { start, end }: Window): boolean =>
@@ -62,6 +87,17 @@ export const mayOverlap = (extent: Extent, { start, end }: Window): boolean =>
  * 512 MB heap.
  */
 const MAX_STEPS = 250_000;
+/**
+ * The same for the time zones of one text, whose steps cost more. Rules since
+ * 1601 come to under a thousand.
+ */
+const MAX_ZONE_STEPS = 50_000;
+/**
+ * Once as many steps have also gone into what could not be read, each further
+ * attempt gets this many: enough for a daily series of 13 years, and too few
+ * for runaway series to add up.
+ */
+const TRIAL_STEPS = 5000;
 /** Some hostile text is slow to parse or match, so the expansion is timed. */
 const TIMEOUT_MS = 5000;
 /** More than zone offsets and an all-day event's first day can add up to. */
@@ -234,11 +270,65 @@ function isUsable(component: ICAL.Component): boolean {
   );
 }
 
+/** Runs one piece of work under a step limit, unless it is known to fail. */
+type Attempt = <T>(
+  key: string,
+  window: { start: number; end: number },
+  work: (spend: Spend) => T,
+) => T;
+
+/**
+ * The steps of one text. What is read and what fails are counted apart, so
+ * that a runaway does not starve what comes after it.
+ */
+function budget(failures: Failures, max: number): Attempt {
+  let read = 0;
+  let failed = 0;
+  return (key, window, work) => {
+    const limit = Math.min(max - read, failed < max ? max : TRIAL_STEPS);
+    const known = failures.get(key);
+    if (
+      known &&
+      window.start <= known.start &&
+      window.end >= known.end &&
+      (!known.steps || limit <= known.steps.limit)
+    ) {
+      // Counted as before, so that what follows gets the same limits.
+      failed += known.steps?.spent ?? 0;
+      throw new ExpandError("failed before");
+    }
+    let spent = 0;
+    let over = false;
+    const spend: Spend = (steps, ahead = 0) => {
+      if (spent + steps + ahead > limit) {
+        over = true;
+        throw new ExpandError("too many occurrences");
+      }
+      spent += steps;
+    };
+    try {
+      const result = work(spend);
+      read += spent;
+      return result;
+    } catch (error) {
+      failed += spent;
+      if (over) {
+        // A later end only means a longer walk, wherever the window starts.
+        const start = Number.POSITIVE_INFINITY;
+        const steps = { limit, spent };
+        failures.set(key, { start, end: window.end, steps });
+      }
+      throw error;
+    }
+  };
+}
+
 /** A zone defined by the resource's own VTIMEZONE, never registered globally. */
 function definedZone(
   component: ICAL.Component,
   name: string | null,
-  spend: Spend,
+  key: string,
+  attempt: Attempt,
 ): Zone {
   const observances = observancesOf(component);
   let changes: Change[] = [];
@@ -249,7 +339,10 @@ function definedZone(
       if (!(instant <= covered)) {
         // In this order: a walk that gives up must not count as done.
         const until = instant + 10 * 366 * DAY;
-        changes = changesUpTo(observances, until + 2 * DAY, spend);
+        const reach = { start: Number.NEGATIVE_INFINITY, end: until };
+        changes = attempt(key, reach, (spend) =>
+          changesUpTo(observances, until + 2 * DAY, spend),
+        );
         covered = until;
       }
       const last = changes.findLast((c) => c.at <= instant);
@@ -263,7 +356,7 @@ type Zones = (tzid: string | undefined) => Zone;
 function zonesOf(
   timeZones: ICAL.Component[],
   reference: Zone,
-  spend: Spend,
+  attempt: Attempt,
 ): Zones {
   const defined = new Map<string, ICAL.Component>();
   for (const c of timeZones) {
@@ -280,7 +373,7 @@ function zonesOf(
       const component = defined.get(tzid);
       const named = appleZone(tzid) ?? ianaZone(tzid);
       zone = component
-        ? definedZone(component, named?.name ?? null, spend)
+        ? definedZone(component, named?.name ?? null, `tz:${tzid}`, attempt)
         : named;
       if (!zone) throw new ExpandError("unknown time zone");
       cache.set(tzid, zone);
@@ -607,7 +700,10 @@ function expandSeries(
   let earliest = Number.POSITIVE_INFINITY;
   let latest = Number.NEGATIVE_INFINITY;
   let longest = Math.max(0, ...sizes);
-  for (const instance of instances(master, zones, last, spend, reach)) {
+  // Walked to the end before any occurrence is built: building costs far more
+  // than walking, and a series that runs out of steps returns none.
+  const walked = [...instances(master, zones, last, spend, reach)];
+  for (const instance of walked) {
     const own = { ...start, wall: instance.wall };
     earliest = Math.min(earliest, own.wall);
     latest = Math.max(latest, own.wall);
@@ -768,18 +864,17 @@ const repeats = (lines: Block): boolean =>
   lines.some((line) => ["RRULE", "RDATE"].includes(nameOf(line)));
 
 /** The VEVENT blocks of each event: single ones first, as they are cheap. */
-function eventsOf({ events }: Parts): [string, Block[]][] {
-  const groups = new Map<string, Block[]>();
-  for (const [i, { uid, lines }] of events.entries()) {
-    // A newline can't be in a UID, so these keys are free.
-    const key = uid || `\n${i}`;
+function eventsOf({ events }: Parts): [string, EventBlock[]][] {
+  const groups = new Map<string, EventBlock[]>();
+  for (const [i, event] of events.entries()) {
+    const key = event.uid ? `uid:${event.uid}` : `#${i}`;
     const group = groups.get(key);
-    if (group) group.push(lines);
-    else groups.set(key, [lines]);
+    if (group) group.push(event);
+    else groups.set(key, [event]);
   }
-  return [...groups].sort(
-    ([, a], [, b]) => Number(a.some(repeats)) - Number(b.some(repeats)),
-  );
+  const series = (group: EventBlock[]) =>
+    Number(group.some(({ lines }) => repeats(lines)));
+  return [...groups].sort(([, a], [, b]) => series(a) - series(b));
 }
 
 /** What has been read so far. It survives the time limit cutting in. */
@@ -790,27 +885,15 @@ interface Tally {
   /** Other parts of the calendar that can't be read. */
   flaws: number;
   extent: Extent;
-  /** The event being read, and the one that took longest. */
-  current: { key: string; began: number };
-  slowest: { key: string; ms: number };
-}
-
-/** Moves on to the event `key`, "" for none, and times the one before. */
-function turnTo(tally: Tally, key: string): void {
-  const now = performance.now();
-  const { current, slowest } = tally;
-  const ms = now - current.began;
-  if (current.key && ms > slowest.ms) {
-    tally.slowest = { key: current.key, ms };
-  }
-  tally.current = { key, began: now };
+  /** What is being read: "" for the text around the events. */
+  current: { key: string; began: number; parsing: boolean };
 }
 
 function expand(
   ics: string,
   window: { start: number; end: number },
   reference: Zone,
-  skip: ReadonlySet<string>,
+  failures: Failures,
   tally: Tally,
 ): void {
   const parts = split(ics);
@@ -830,20 +913,21 @@ function expand(
     }
   });
 
-  let steps = 0;
-  const spend: Spend = (n) => {
-    steps += n;
-    if (steps > MAX_STEPS) throw new ExpandError("too many occurrences");
-  };
-  const zones = zonesOf(timeZones, reference, spend);
+  // Time zones have steps of their own, so what an event needs does not depend
+  // on which event walked its zone.
+  const zones = zonesOf(timeZones, reference, budget(failures, MAX_ZONE_STEPS));
+  const attempt = budget(failures, MAX_STEPS);
 
   for (const [key, blocks] of events) {
-    if (skip.has(key)) continue;
-    turnTo(tally, key);
-    const before = steps;
+    const current = { key, began: performance.now(), parsing: true };
+    tally.current = current;
     try {
-      const components = blocks.map(parse);
-      const found = expandUid(components, zones, window, spend, tally.extent);
+      const found = attempt(key, window, (spend) => {
+        if (blocks.some((b) => b.broken)) throw new ExpandError("broken event");
+        const components = blocks.map(({ lines }) => parse(lines));
+        current.parsing = false;
+        return expandUid(components, zones, window, spend, tally.extent);
+      });
       tally.found.push(
         found.filter(
           (o) =>
@@ -853,9 +937,10 @@ function expand(
         ),
       );
     } catch {
-      // Counted as unread. Its work does not count against the others.
-      steps = before;
+      // Counted as unread.
     }
+    // Done with: time that runs out from here on is not its doing.
+    current.began = Number.POSITIVE_INFINITY;
   }
 }
 
@@ -867,18 +952,19 @@ const call = new Script("run()");
  * All-day and floating events are placed in `referenceZone` (ADR-0001 D6).
  * An event that can't be expanded completely is left out and counted, never
  * returned in part (D5). Throws ExpandError only for an unknown reference zone.
- * `skip` holds the `slow` values of earlier calls on the same text.
+ * `failures` is added to: passing it to later calls on the same text saves
+ * them what failed.
  */
 export function expandIcs(
   ics: string,
   { start, end }: Window,
   referenceZone: string,
-  skip: ReadonlySet<string> = new Set(),
+  failures: Failures = new Map(),
 ): Expansion {
   const window = { start: start.getTime(), end: end.getTime() };
   const reference = ianaZone(referenceZone);
   if (!reference) throw new ExpandError("unknown reference zone");
-  if (skip.has("")) return { occurrences: [], unreadable: 1 };
+  if (failures.has("")) return { occurrences: [], unreadable: 1 };
   const tally: Tally = {
     found: [],
     // Until the text is split, it is one event that has not been read.
@@ -888,11 +974,9 @@ export function expandIcs(
       start: Number.POSITIVE_INFINITY,
       end: Number.NEGATIVE_INFINITY,
     },
-    current: { key: "", began: 0 },
-    slowest: { key: "", ms: 0 },
+    current: { key: "", began: performance.now(), parsing: true },
   };
-  let slow: string | undefined;
-  sandbox.run = () => expand(ics, window, reference, skip, tally);
+  sandbox.run = () => expand(ics, window, reference, failures, tally);
   try {
     call.runInContext(sandbox, { timeout: TIMEOUT_MS });
   } catch (error) {
@@ -900,8 +984,12 @@ export function expandIcs(
     // goes no further.
     const { code } = error as { code?: unknown };
     if (code === "ERR_SCRIPT_EXECUTION_TIMEOUT") {
-      turnTo(tally, "");
-      slow = tally.slowest.key;
+      const { key, began, parsing } = tally.current;
+      // Only what took most of the time by itself is to blame, not whatever
+      // happened to be read when it ran out.
+      if (performance.now() - began >= TIMEOUT_MS / 2) {
+        failures.set(key, parsing ? IN_ANY_WINDOW : { ...window });
+      }
     }
   } finally {
     sandbox.run = undefined;
@@ -911,6 +999,5 @@ export function expandIcs(
     occurrences: tally.found.flat(),
     unreadable,
     ...(unreadable === 0 && { extent: tally.extent }),
-    ...(slow !== undefined && { slow }),
   };
 }

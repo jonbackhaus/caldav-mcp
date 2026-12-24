@@ -2,6 +2,7 @@
  * Checks on the raw text, for what ical.js would silently drop or rewrite: a
  * component it cannot name, and a date it reads as a different one.
  */
+import ICAL from "ical.js";
 import { ExpandError } from "./error.js";
 import { dayOf } from "./rule.js";
 
@@ -66,31 +67,62 @@ function checkDates(name: string, line: string): void {
 /** The unfolded lines of a VEVENT or VTIMEZONE, ready to check and parse. */
 export type Block = string[];
 
+export interface EventBlock {
+  /** Unescaped, so that every way of writing one UID gives the same event. */
+  uid: string | undefined;
+  lines: Block;
+  /** Set when its BEGIN and END lines can't be followed. */
+  broken: boolean;
+}
+
 export interface Parts {
   /** The calendar without its events and time zones. */
   rest: string[];
   timeZones: Block[];
-  events: { uid: string | undefined; lines: Block }[];
+  events: EventBlock[];
+}
+
+/** The UID of a content line, as ical.js reads it. */
+function uidOf(line: string): string | undefined {
+  try {
+    return String(ICAL.Property.fromString(line).getFirstValue());
+  } catch {
+    return VALUE.exec(line)?.[1];
+  }
 }
 
 /**
  * The text unfolded and cut into its components, with BEGIN and END lines
- * written one way. Throws if the structure can't be read.
+ * written one way. Damage inside an event marks that event broken: it ends at
+ * its END:VEVENT, or where the next event starts. Throws if the structure
+ * around the events can't be read.
  */
 export function split(ics: string): Parts {
   const parts: Parts = { rest: [], timeZones: [], events: [] };
   const open: string[] = [];
   let block = parts.rest;
   let calendars = 0;
+  /** Where `rest` stood when the last event ended. */
+  let afterEvent = 0;
+  /** A broken event's UID, where its damage kept it from the right depth. */
+  let spare: string | undefined;
+  const spoil = () => {
+    const event = parts.events.at(-1);
+    if (!event) return;
+    event.broken = true;
+    event.uid ??= spare;
+  };
   for (const line of ics.replace(/\r?\n[ \t]/g, "").split(/\r?\n/)) {
     if (!line) continue;
     const name = nameOf(line);
     if (name !== "BEGIN" && name !== "END") {
       if (!open.length) throw unusable();
       // Not the UID of an alarm inside the event.
-      if (name === "UID" && open.length === 2 && open[1] === "VEVENT") {
+      if (name === "UID" && open[1] === "VEVENT" && !open.includes("VALARM")) {
         const event = parts.events.at(-1);
-        if (event) event.uid ??= VALUE.exec(line)?.[1];
+        if (open.length > 2) spare ??= uidOf(line);
+        else if (event) event.uid ??= uidOf(line);
+        if (event?.broken) event.uid ??= spare;
       }
       block.push(line);
       continue;
@@ -98,7 +130,30 @@ export function split(ics: string): Parts {
     const component = /^(?:BEGIN|END):\s*([A-Z0-9-]+)\s*$/i
       .exec(line)?.[1]
       ?.toUpperCase();
+    if (open[1] === "VEVENT") {
+      const next = name === "BEGIN" && component === "VEVENT";
+      const unmatched = name === "END" && component !== open.at(-1);
+      const nested = name === "BEGIN" && component === "VCALENDAR";
+      if (!component || next || unmatched || nested) {
+        spoil();
+        if (next || (unmatched && component === "VCALENDAR")) {
+          open.length = 1;
+          block = parts.rest;
+        } else if (unmatched && component === "VEVENT") open.length = 2;
+        else continue;
+      }
+    }
     if (!component) throw unusable();
+    // An END:VEVENT of no event: the one before was cut short by a line of its
+    // own, and this is its real end.
+    if (name === "END" && component === "VEVENT" && open.length === 1) {
+      if (!parts.events.length) throw unusable();
+      const cut = parts.rest.splice(afterEvent);
+      const uid = cut.find((l) => nameOf(l) === "UID");
+      if (uid) spare ??= uidOf(uid);
+      spoil();
+      continue;
+    }
     if (name === "BEGIN") {
       // Anywhere else an event would be overlooked.
       if (component === "VEVENT" && open.at(-1) !== "VCALENDAR") {
@@ -109,7 +164,8 @@ export function split(ics: string): Parts {
       if (component === "VCALENDAR" && ++calendars > 1) throw unusable();
       if (open.length === 1 && component === "VEVENT") {
         block = [];
-        parts.events.push({ uid: undefined, lines: block });
+        spare = undefined;
+        parts.events.push({ uid: undefined, lines: block, broken: false });
       } else if (open.length === 1 && component === "VTIMEZONE") {
         block = [];
         parts.timeZones.push(block);
@@ -119,7 +175,10 @@ export function split(ics: string): Parts {
     } else {
       if (open.pop() !== component) throw unusable();
       block.push(`${name}:${component}`);
-      if (open.length === 1) block = parts.rest;
+      if (open.length === 1) {
+        if (component === "VEVENT") afterEvent = parts.rest.length;
+        block = parts.rest;
+      }
     }
   }
   if (open.length || !calendars) throw unusable();

@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
 import ICAL from "ical.js";
-import { describe, expect, it, vi } from "vitest";
-import { ExpandError, expandIcs, mayOverlap } from "./expand.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ExpandError, expandIcs, type Failures, mayOverlap } from "./expand.js";
+
+// A test that fails must not leave its hang behind for the next one.
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 const NEW_YORK = "America/New_York";
 const fixture = (name: string) =>
@@ -957,38 +962,82 @@ describe("bounds", () => {
     expect(() => expand(ics)).toThrow(ExpandError);
   });
 
-  it("cuts off work that never returns", { timeout: 20_000 }, () => {
-    const spy = vi
+  const PARIS = "DTSTART;TZID=Europe/Paris:20261007T120000";
+  const hang = () =>
+    vi
       .spyOn(Intl.DateTimeFormat.prototype, "formatToParts")
       .mockImplementation(() => {
         for (;;);
       });
+
+  it("cuts off work that never returns", { timeout: 20_000 }, () => {
+    const spy = hang();
     // The single event comes last in the text, and is still read.
     const ics = calendar(
-      ...one(
-        "hangs",
-        "DTSTART;TZID=Europe/Paris:20261007T120000",
-        "RRULE:FREQ=DAILY",
-      ),
+      ...one("hangs", PARIS, "RRULE:FREQ=DAILY"),
       ...one("single", "DTSTART:20261007T120000Z"),
     );
-    const first = expandIcs(ics, AUTUMN, NEW_YORK);
-    expect(first).toMatchObject({ unreadable: 1, slow: "hangs" });
+    const failures: Failures = new Map();
+    const first = expandIcs(ics, AUTUMN, NEW_YORK, failures);
+    expect(first.unreadable).toBe(1);
     expect(first.occurrences.map((o) => o.uid)).toEqual(["single"]);
 
-    // Told what was slow, the next call does not pay for it again.
+    // The next call does not pay for it again, nor for any wider window.
+    const wider = range("2026-09-01T00:00:00Z", "2027-01-01T00:00:00Z");
     const began = performance.now();
-    const second = expandIcs(ics, AUTUMN, NEW_YORK, new Set(["hangs"]));
+    expect(expandIcs(ics, AUTUMN, NEW_YORK, failures)).toEqual(first);
+    expect(expandIcs(ics, wider, NEW_YORK, failures).unreadable).toBe(1);
     expect(performance.now() - began).toBeLessThan(1000);
-    expect(second).toEqual({ occurrences: first.occurrences, unreadable: 1 });
+
+    // What ran out of time in one window is tried again in another.
     spy.mockRestore();
+    const october = range("2026-10-01T00:00:00Z", "2026-11-01T00:00:00Z");
+    expect(expandIcs(ics, october, NEW_YORK, failures).unreadable).toBe(0);
   });
 
-  it("does not read a text again that was slow as a whole", () => {
-    expect(expandIcs(event(), AUTUMN, NEW_YORK, new Set([""]))).toEqual({
+  it.each([
+    ["an event", "UID:slow"],
+    ["the calendar around the events", "VERSION:2.0"],
+  ])(
+    "does not read %s again if slow to parse",
+    {
+      timeout: 20_000,
+    },
+    (_, slow) => {
+      const parse = ICAL.parse;
+      const spy = vi.spyOn(ICAL, "parse").mockImplementation((text) => {
+        if (text.includes(slow)) for (;;);
+        return parse(text);
+      });
+      const ics = calendar(
+        ...one("slow", "DTSTART:20261007T120000Z"),
+        ...one("fine", "DTSTART:20261007T120000Z"),
+      );
+      const failures: Failures = new Map();
+      expect(
+        expandIcs(ics, AUTUMN, NEW_YORK, failures).unreadable,
+      ).toBeTruthy();
+      // Parsing does not depend on the window, so no window pays for it again.
+      const past = range("2020-01-01T00:00:00Z", "2020-02-01T00:00:00Z");
+      const began = performance.now();
+      expect(expandIcs(ics, past, NEW_YORK, failures).unreadable).toBe(1);
+      expect(performance.now() - began).toBeLessThan(1000);
+      spy.mockRestore();
+    },
+  );
+
+  it("blames nothing for time that others took", { timeout: 20_000 }, () => {
+    const spy = hang();
+    // As if the event had only just begun when the time ran out.
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    const failures: Failures = new Map();
+    expect(expandIcs(event(PARIS), AUTUMN, NEW_YORK, failures)).toEqual({
       occurrences: [],
       unreadable: 1,
     });
+    expect(failures.size).toBe(0);
+    clock.mockRestore();
+    spy.mockRestore();
   });
 
   it("caches one formatter for a zone name in any letter case", () => {
@@ -1022,6 +1071,78 @@ describe("one unreadable event among others (D5)", () => {
       ...one("c", at, "RRULE:FREQ=DAILY;COUNT=2"),
     );
     expect(read(ics)).toEqual({ uids: ["a", "c", "c"], unreadable: 1 });
+  });
+
+  const open = (uid: string, ...lines: string[]) => [
+    "BEGIN:VEVENT",
+    `UID:${uid}`,
+    at,
+    ...lines,
+  ];
+  const broken = (...lines: string[]) => one("bad", at, ...lines);
+
+  it.each([
+    ["a stray END", broken("DESCRIPTION:x", "END")],
+    ["a stray BEGIN", broken("DESCRIPTION:x", "Begin: 7pm")],
+    ["a BEGIN without a component", broken("DESCRIPTION:x", "BEGIN: at 7")],
+    ["an END of nothing", broken("END:VALARM")],
+    ["an END:VEVENT of its own", broken("END:VEVENT", "SUMMARY:x", "more")],
+    ["an alarm without an end", broken("BEGIN:VALARM", "ACTION:DISPLAY")],
+    ["a calendar inside", broken("BEGIN:VCALENDAR")],
+    ["no END:VEVENT", open("bad")],
+  ])("returns the events around %s", (_, bad) => {
+    const ics = calendar(...one("a", at), ...bad, ...one("c", at));
+    expect(read(ics)).toEqual({ uids: ["a", "c"], unreadable: 1 });
+  });
+
+  it("returns the others when the last event has no END:VEVENT", () => {
+    const ics = calendar(...one("a", at), ...open("bad"));
+    expect(read(ics)).toEqual({ uids: ["a"], unreadable: 1 });
+  });
+
+  it("leaves out the series of an override damaged before its UID", () => {
+    const ics = calendar(
+      ...one("series", at, "RRULE:FREQ=DAILY;COUNT=3"),
+      "BEGIN:VEVENT",
+      "RECURRENCE-ID:20261008T120000Z",
+      at,
+      "STATUS:CANCELLED",
+      "Begin: 7pm",
+      "UID:series",
+      "END:VEVENT",
+      ...one("other", at),
+    );
+    expect(read(ics)).toEqual({ uids: ["other"], unreadable: 1 });
+  });
+
+  it("finds the UID of an override cut short by its own END:VEVENT", () => {
+    const ics = calendar(
+      ...one("series", at, "RRULE:FREQ=DAILY;COUNT=3"),
+      "BEGIN:VEVENT",
+      "RECURRENCE-ID:20261008T120000Z",
+      at,
+      "DESCRIPTION:x",
+      "END:VEVENT",
+      "UID:series",
+      "END:VEVENT",
+      ...one("other", at),
+    );
+    expect(read(ics)).toEqual({ uids: ["other"], unreadable: 1 });
+  });
+
+  it("matches an override to its series however the UID is escaped", () => {
+    const ics = calendar(
+      ...one("a\\,b", at, "RRULE:FREQ=DAILY;COUNT=2"),
+      ...one(
+        "a,b",
+        "RECURRENCE-ID:20261007T120000Z",
+        "DTSTART:20261020T120000Z",
+      ),
+    );
+    expect(expand(ics).map((o) => [o.uid, o.start.slice(0, 10)])).toEqual([
+      ["a,b", "2026-10-08"],
+      ["a,b", "2026-10-20"],
+    ]);
   });
 
   it("leaves out the whole series of a bad override, counted once", () => {
@@ -1117,6 +1238,169 @@ describe("one unreadable event among others (D5)", () => {
       ...one("b", "DTSTART;TZID=Synthetic:20261007T120000"),
     );
     expect(read(ics)).toEqual({ uids: [], unreadable: 2 });
+  });
+});
+
+describe("work that fails (D5, D7)", () => {
+  const at = "DTSTART:20261007T120000Z";
+  const list = (n: number) => Array.from({ length: n }, (_, i) => i).join();
+  /** Too many instances to walk, which shows only on the way. */
+  const DENSE = `RRULE:FREQ=DAILY;BYHOUR=${list(24)};BYMINUTE=${list(60)}`;
+  const many = (n: number, rule: string) =>
+    Array.from({ length: n }, (_, i) =>
+      one(`bad${i}`, "DTSTART:20200101T000000Z", rule),
+    ).flat();
+  const weekly = one("weekly", at, "RRULE:FREQ=WEEKLY;COUNT=2");
+  const run = (ics: string, failures: Failures, window = AUTUMN) => {
+    const began = performance.now();
+    const found = expandIcs(ics, window, NEW_YORK, failures);
+    return {
+      ms: performance.now() - began,
+      uids: [...new Set(found.occurrences.map((o) => o.uid))],
+      occurrences: found.occurrences.length,
+      unreadable: found.unreadable,
+    };
+  };
+
+  it.each([
+    ["endless ones by the second", 300, "RRULE:FREQ=SECONDLY"],
+    ["ones too dense to walk", 100, DENSE],
+  ])("reads the series after %s", { timeout: 60_000 }, (_, n, rule) => {
+    const ics = calendar(...many(n, rule), ...weekly);
+    const failures: Failures = new Map();
+    for (const found of [run(ics, failures), run(ics, failures)]) {
+      expect(found).toMatchObject({ uids: ["weekly"], unreadable: n });
+      expect(found.ms).toBeLessThan(2500);
+    }
+  });
+
+  it("does not walk again what failed", () => {
+    const ics = calendar(...many(3, DENSE), ...weekly);
+    const failures: Failures = new Map();
+    const parse = vi.spyOn(ICAL, "parse");
+    const parsed = (window = AUTUMN) => {
+      parse.mockClear();
+      const { ms, ...found } = run(ics, failures, window);
+      return { ...found, texts: parse.mock.calls.length };
+    };
+    const first = parsed();
+    // The rest of the calendar, and each of the four events.
+    expect(first).toMatchObject({ uids: ["weekly"], texts: 5 });
+    expect(parsed()).toEqual({ ...first, texts: 2 });
+    // A later end can only take longer.
+    const later = range("2026-10-01T00:00:00Z", "2027-01-01T00:00:00Z");
+    expect(parsed(later).texts).toBe(2);
+    parse.mockRestore();
+  });
+
+  it("tries a series again where it has less to walk", () => {
+    const ics = event("DTSTART:20261007T120000Z", "RRULE:FREQ=MINUTELY");
+    const year = range("2026-10-01T00:00:00Z", "2027-10-01T00:00:00Z");
+    const day = range("2026-10-07T00:00:00Z", "2026-10-08T00:00:00Z");
+    const failures: Failures = new Map();
+    expect(run(ics, failures, year).unreadable).toBe(1);
+    expect(run(ics, failures, day)).toMatchObject({
+      occurrences: 720,
+      unreadable: 0,
+    });
+  });
+
+  it("keeps what a far window could not read in a near one", () => {
+    const ics = calendar(
+      ...Array.from({ length: 150 }, (_, i) =>
+        one(`${i}`, "DTSTART:20200101T120000Z", "RRULE:FREQ=WEEKLY"),
+      ).flat(),
+    );
+    const far = range("9000-01-01T00:00:00Z", "9000-02-01T00:00:00Z");
+    const october = range("2026-10-01T00:00:00Z", "2026-11-01T00:00:00Z");
+    const failures: Failures = new Map();
+    for (let i = 0; i < 3; i++) {
+      expect(run(ics, failures, far).ms).toBeLessThan(2500);
+    }
+    const found = run(ics, failures, october);
+    expect(found.unreadable).toBe(0);
+    expect(found.uids).toHaveLength(150);
+  });
+
+  it("goes on returning a long series among runaway ones", () => {
+    const ics = calendar(
+      ...one("long", "DTSTART:20261001T000000Z", "RRULE:FREQ=MINUTELY"),
+      ...many(80, "RRULE:FREQ=SECONDLY"),
+    );
+    const window = range("2026-10-01T00:00:00Z", "2026-10-31T00:00:00Z");
+    const failures: Failures = new Map();
+    for (let i = 0; i < 3; i++) {
+      expect(run(ics, failures, window)).toMatchObject({
+        uids: ["long"],
+        occurrences: 43_200,
+        unreadable: 80,
+      });
+    }
+  });
+
+  it("builds no occurrences of a series it can't walk to the end", () => {
+    const rule = `RRULE:FREQ=MINUTELY;BYSECOND=${list(60)}`;
+    const ics = calendar(
+      ...one("dense", "DTSTART;TZID=Europe/Paris:20261001T000000", rule),
+      ...weekly,
+    );
+    const offsets = vi.spyOn(Intl.DateTimeFormat.prototype, "formatToParts");
+    const found = run(ics, new Map());
+    expect(found).toMatchObject({ uids: ["weekly"], unreadable: 1 });
+    // The dense series would ask for hundreds of thousands.
+    expect(offsets.mock.calls.length).toBeLessThan(100);
+  });
+
+  it("limits the work of many time zones that fail", () => {
+    const zones = Array.from({ length: 15 }, (_, i) => i);
+    const ics = calendar(
+      ...zones.flatMap((i) => [
+        "BEGIN:VTIMEZONE",
+        `TZID:Synthetic ${i}`,
+        "BEGIN:STANDARD",
+        "DTSTART:00010101T000000",
+        "TZOFFSETFROM:+0100",
+        "TZOFFSETTO:+0100",
+        ...Array(140).fill("RRULE:FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=1"),
+        "END:STANDARD",
+        "END:VTIMEZONE",
+      ]),
+      ...zones.flatMap((i) =>
+        one(`${i}`, `DTSTART;TZID=Synthetic ${i}:20261007T120000`),
+      ),
+      ...weekly,
+    );
+    const found = run(ics, new Map());
+    expect(found).toMatchObject({ uids: ["weekly"], unreadable: 15 });
+    expect(found.ms).toBeLessThan(2000);
+  });
+
+  it("walks a time zone that fails only once", () => {
+    const rules = Array.from(
+      { length: 140 },
+      () => "RRULE:FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=1",
+    );
+    const ics = calendar(
+      "BEGIN:VTIMEZONE",
+      "TZID:Synthetic",
+      "BEGIN:STANDARD",
+      "DTSTART:00010101T000000",
+      "TZOFFSETFROM:+0100",
+      "TZOFFSETTO:+0100",
+      ...rules,
+      "END:STANDARD",
+      "END:VTIMEZONE",
+      ...Array.from({ length: 15 }, (_, i) =>
+        one(`${i}`, "DTSTART;TZID=Synthetic:20261007T120000"),
+      ).flat(),
+      // A series, so that it is read after them.
+      ...weekly,
+    );
+    const failures: Failures = new Map();
+    for (const found of [run(ics, failures), run(ics, failures)]) {
+      expect(found).toMatchObject({ uids: ["weekly"], unreadable: 15 });
+      expect(found.ms).toBeLessThan(2500);
+    }
   });
 });
 

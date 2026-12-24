@@ -7,6 +7,7 @@ import type { Cache, CachedCalendar, CachedResource } from "../cache/cache.js";
 import {
   type Extent,
   expandIcs,
+  type Failures,
   mayOverlap,
   type Occurrence,
   type Window,
@@ -64,8 +65,8 @@ interface Known {
   etag: string;
   /** Unset while something in it is unreadable: it is then always expanded. */
   extent?: Extent | undefined;
-  /** Events that ran out the time limit, and are not tried again. */
-  skip: Set<string>;
+  /** What could not be read, so that it is not paid for again. */
+  failures: Failures;
 }
 
 export function createQuery({
@@ -112,15 +113,14 @@ export function createQuery({
     if (same?.extent && !mayOverlap(same.extent, window)) {
       return { occurrences: [], unreadable: 0 };
     }
-    const skip = same?.skip ?? new Set<string>();
-    const found = expandIcs(ics, window, referenceZone, skip);
-    if (found.slow !== undefined) skip.add(found.slow);
+    const failures: Failures = same?.failures ?? new Map();
+    const found = expandIcs(ics, window, referenceZone, failures);
     let { extent } = found;
     // A counted series shows its end only to a window that reaches it.
     if (extent && same?.extent) {
       extent = { ...extent, end: Math.min(extent.end, same.extent.end) };
     }
-    entries.set(href, { etag, extent, skip });
+    entries.set(href, { etag, extent, failures });
     return found;
   }
 
