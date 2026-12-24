@@ -97,6 +97,14 @@ invariants:
   yields an empty string with a clean exit.
 - **Real calendar data is private.** Spike output goes in `spike/out/`
   (gitignored). Test fixtures must be synthetic or scrubbed `.ics`.
+- **This repo is public.** Calendar names, event titles, account IDs and webcal
+  feed URLs (they contain tokens) never go in commits, PRs, or beads. Check the
+  staged diff for them before committing.
+- **iCloud CalDAV:** never use `calendar-query` to find out what exists, or
+  `<C:expand>`; both silently drop events. List with `PROPFIND` or
+  `sync-collection`, then `calendar-multiget` (ADR-0001 D7, D8).
+- **Live runs:** `op run --environment <ID> -- node spike/<step>.ts` (ID from
+  `op environment list`). Every iCloud request goes through the read-only guard.
 - **Tests never hit iCloud.** Unit tests use synthetic fixtures; live checks
   are opt-in scripts, not part of `pnpm test` or CI.
 - ADRs live in `docs/adr/NNNN-<slug>.md`.
