@@ -12,5 +12,4 @@ docs
 spike
 .env
 .env.*
-op.env
 *.test.ts

@@ -1,9 +1,12 @@
 # ADR-0001: Calendar broker architecture
 
-- **Status:** Draft. Each open question is tracked as a `decision` bead and is
-  ratified only with an explicit go-ahead. Sections that depend on the spike
-  (`docs/spike-0001-icloud-caldav.md`) are marked **[spike]**.
+- **Status:** Ratified 2026-12-23. Decisions that depended on how iCloud behaves
+  rest on the findings in `docs/spike-0001-icloud-caldav.md`.
 - **Date:** 2026-11-19
+- **Open on purpose:** transport security for write-capable tokens (D11, D12),
+  before any write tool ships; how webcal events fill `etag` and `href` (D13),
+  when that part is built. Calendars shared *to* the account are meant to work
+  but are untested, because none exist yet.
 
 ## Context
 
@@ -200,7 +203,7 @@ own zone.
   `503` with `status: "stale" | "auth_failed" | "starting"` once the age passes
   a threshold. It is meant for an external uptime checker that pages a human,
   because a log line paged nobody in meal-planner.
-- Recommendation: stale threshold = 30 min (6 missed syncs). Structured JSON
+- Stale threshold: 30 min (6 missed syncs). Structured JSON
   logs to stdout. Never log tokens, passwords, or event content beyond
   ids/counts.
 - **Paging: healthchecks.io dead-man's switch.** After each successful full
@@ -212,16 +215,25 @@ own zone.
 - **Webcal feeds get their own healthchecks.io check** (decided 2026-12-23),
   which alerts after 6 hours without a successful refresh of every allowlisted
   feed. A feed outage is noticed but doesn't look like an iCloud failure.
-- **In `manual` sync mode (D8) neither check is pinged**, because silence would
-  only mean that nobody asked. Nothing pages a human in that mode: failures
-  show up as `stale` in responses and on `/health`, where age alone doesn't
-  count as stale.
+- **In `manual` sync mode (D8) silence never pages**, because it would only mean
+  that nobody asked. The regular success pings are off, and age alone doesn't
+  count as stale on `/health`. Other failures show up as `stale` in responses
+  and on `/health`.
+- **A rejected password pages in both modes** through `/fail`: it is a definite
+  failure, not a missed schedule. In `manual` mode it is noticed at the next
+  query that checks iCloud. Once a login works again, one success ping clears
+  the alert, so in that mode the check needs a long period to keep that ping
+  from starting a countdown to a false alarm.
 
 ### D10. Secrets
 
-The app-specific password and Apple ID come from a 1Password service account
-(`op run` with `op://` refs in the deploy env file). The client registry holds
-only token hashes, so it isn't secret. Startup fails fast and loudly if the
+The app-specific password, Apple ID and healthchecks.io URLs live in one
+**1Password Environment**, `caldav-mcp`, and reach the broker as environment
+variables through `op run --environment <ID>`. Values are stored in the
+Environment itself, so there is no vault, item or `op://` reference to manage.
+Each deployment host gets its own service account that can only read that
+Environment, so one can be revoked without affecting others. The client registry
+holds only token hashes, so it isn't secret. Startup fails fast and loudly if the
 credential is empty, so a missing secret is never treated as a sync error.
 
 ### D11. Hosting — **decided 2026-11-19: R630 container, plain HTTP on the LAN**
@@ -283,9 +295,10 @@ when this is built.
 - **Cost:** a second, small sync path for webcal feeds (D13).
 - **Accepted risk:** client tokens cross the LAN in cleartext (D11). That is
   tolerable for read-only scopes, and must be revisited before write.
-- **Risk:** iCloud CalDAV behavior (shared and subscribed calendars, sync-token
-  support, rate limits) is undocumented. The spike retires these before the
-  cache design is frozen.
+- **Risk:** iCloud CalDAV behavior is undocumented and can fail silently: it
+  omits events from `calendar-query`, truncates `<C:expand>`, and serves no
+  events for subscriptions (spike S3, S5, S6). The design avoids all three, and
+  the daily reconcile (D8) is there to catch what we haven't found.
 
 ## Alternatives considered
 
