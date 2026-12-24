@@ -8,8 +8,11 @@ import { ExpandError } from "./error.js";
 
 export const DAY = 86_400_000;
 
-/** Counts work against the budget of one expansion, and throws past it. */
-export type Spend = (steps: number) => void;
+/**
+ * Counts work against a budget, and throws past it. `ahead` is work known to
+ * follow: refused now if it can't fit, and counted when done.
+ */
+export type Spend = (steps: number, ahead?: number) => void;
 
 /** UTC midnight. Months and days past the end roll into the next one. */
 export const dayOf = (year: number, month: number, day: number): number =>
@@ -57,7 +60,8 @@ interface ByDay {
 /**
  * The instances a rule adds after DTSTART, in order, up to `stop`. DTSTART
  * itself is the first instance of COUNT, whether or not it matches the rule.
- * UNTIL is the caller's to apply, through `stop`.
+ * UNTIL is the caller's to apply, through `stop`. Returns true when COUNT ended
+ * the rule, so there is nothing past the last instance yielded.
  */
 export function* ruleTimes(
   property: ICAL.Property,
@@ -65,7 +69,7 @@ export function* ruleTimes(
   isDate: boolean,
   stop: number,
   spend: Spend,
-): Generator<number> {
+): Generator<number, boolean> {
   const rule = property.getFirstValue() as ICAL.Recur;
   // A part this code does not know, such as RSCALE, would change the result.
   const written = property.toJSON()[3] as object;
@@ -238,11 +242,27 @@ export function* ruleTimes(
     return [Math.floor(from / DAY) * DAY];
   };
 
+  // Every period costs at least a step, and so does every instance COUNT asks
+  // for. A walk that can't fit its budget is refused before it starts.
+  const end = new Date(stop);
+  const years = end.getUTCFullYear() - first.getUTCFullYear();
+  const lastPeriod =
+    freq === "YEARLY"
+      ? Math.floor(years / interval)
+      : freq === "MONTHLY"
+        ? Math.floor(
+            (years * 12 + end.getUTCMonth() - first.getUTCMonth()) / interval,
+          )
+        : Math.floor(
+            (stop - periodStart(0)) / (periodStart(1) - periodStart(0)),
+          );
+  spend(0, count ? Math.min(lastPeriod + 1, count - 1) : lastPeriod + 1);
+
   let total = 1;
   for (let k = 0; ; k++) {
     const from = periodStart(k);
     // Also ends the loop when the date is out of range, which gives NaN.
-    if (!(from <= stop)) return;
+    if (!(from <= stop)) return false;
     const days = daysIn(from).filter(matches);
     const times = days.length ? (daily ?? timesIn(from)) : [];
     const size = days.length * times.length;
@@ -260,8 +280,10 @@ export function* ruleTimes(
     for (let i = 0; i < (chosen?.length ?? size); i++) {
       const wall = at(chosen ? (chosen[i] as number) : i);
       if (wall <= dtstart) continue;
-      if (wall > stop || (count && ++total > count)) return;
+      if (wall > stop) return false;
+      if (count && ++total > count) return true;
       yield wall;
+      if (count && total === count) return true;
     }
   }
 }
