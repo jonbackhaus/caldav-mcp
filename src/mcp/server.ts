@@ -3,7 +3,7 @@
  * per request, holding only the tools that the client's scopes allow.
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { type Client, hasScope, type Scope } from "../auth.js";
+import { type Client, hasScope } from "../auth.js";
 import { errorName, type Log, type LogEntry } from "../log.js";
 import { type Query, QueryError } from "../query/query.js";
 import { VERSION } from "../version.js";
@@ -76,11 +76,10 @@ export function createMcpServer(
     }
   }
 
-  /** A tool exists only for a client that holds its scope (D3). */
-  const holds = (scope: Scope) => hasScope(client, scope);
   const annotations = { readOnlyHint: true };
 
-  if (holds("calendar:read")) {
+  // A tool exists only for a client that holds its scope (D3).
+  if (hasScope(client, "calendar:read")) {
     server.registerTool(
       "list_calendars",
       {
