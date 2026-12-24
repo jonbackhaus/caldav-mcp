@@ -139,7 +139,10 @@ interface BrokerEvent {
   event, meaning one UID with its overrides: one webcal feed holds many, and
   one bad event doesn't hide the others. Only a text whose structure can't be
   read at all counts as a single unreadable event. Work limits (D7) still
-  apply, and whatever they cut off is counted.
+  apply, and whatever they cut off is counted. A damaged part of a calendar that
+  isn't an event counts too, since it may have hidden one.
+- An event without duration that starts exactly at `start` is included.
+- An empty `calendarIds` or `calendarNames` list selects nothing.
 - Every response carries `warnings`, each with `calendarId` and `calendarName`:
   `unreadable_events` with a `count`, or `not_synced` for a calendar that was
   never synced.
@@ -174,8 +177,8 @@ own zone.
 - **DTSTART is always an occurrence**, even if it doesn't match its own rule
   (decided 2026-12-24). RFC 5545 counts it as the first instance but leaves the
   rest undefined.
-- Input that can't be expanded completely raises an error, never a partial
-  result.
+- An event that can't be expanded completely is counted as unreadable (D5),
+  never returned in part.
 - We don't use CalDAV `<C:expand>`. iCloud supports it but silently stops at
   about 50 occurrences per series (spike S5); up to that point it agreed with
   ical.js on every occurrence compared. The cache stores **raw resources** and
