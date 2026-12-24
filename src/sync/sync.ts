@@ -56,8 +56,8 @@ function describe(error: unknown): string {
 /** True if the next calendar would fail the same way. */
 function endsPass(error: unknown): boolean {
   if (!(error instanceof CalDavError)) return false;
-  const { status, fromHttp } = error;
-  if (status === undefined) return true; // no response
+  const { status, fromHttp, refused } = error;
+  if (status === undefined) return !refused; // no response
   return fromHttp && (status === 401 || status === 429 || status >= 500);
 }
 
@@ -145,6 +145,8 @@ export function createSync({
     const tokens = new Set([stored]);
     let token = stored;
     for (;;) {
+      // The answer can be no newer than the moment it was asked for.
+      const asked = now();
       const result = await live(client.syncChanges(cal.url, token));
       if (result.tokenRejected) {
         const { syncToken, ctag } = cal;
@@ -162,7 +164,7 @@ export function createSync({
         // An unfinished full list starts over, or its deletions would be lost.
         syncToken: full && !done ? undefined : result.token,
         ctag: done ? cal.ctag : undefined,
-        syncedAt: done ? now() : undefined,
+        syncedAt: done ? asked : undefined,
       });
       if (done) return;
       if (tokens.has(result.token)) {
@@ -194,7 +196,8 @@ export function createSync({
         log({ level: "warn", msg: "reconcile found differences", differences });
       }
     } else if (!changed) {
-      cache.markSynced(cal.id, now());
+      // The unchanged ctag is from the listing, made after the pass started.
+      cache.markSynced(cal.id, passStart);
     }
   }
 
@@ -281,20 +284,37 @@ export function createSync({
     return running;
   }
 
-  function schedule(): void {
+  function schedule(
+    delay = backoff?.ms ?? INTERVAL + (random() - 0.5) * JITTER,
+  ): void {
     if (!started || stopped || mode !== "auto") return;
-    const delay = backoff?.ms ?? INTERVAL + (random() - 0.5) * JITTER;
     // run(), not check(): a timer that fires a moment early must not be refused.
     timer = setTimeout(run, delay);
   }
 
+  /** How long the floor and any backoff still forbid a check. */
+  function holdOff(): number {
+    const left = (since: number, ms: number) =>
+      within(since, ms) ? since + ms - now() : 0;
+    return Math.max(
+      lastStart === undefined ? 0 : left(lastStart, FLOOR),
+      backoff === undefined ? 0 : left(backoff.since, backoff.ms),
+    );
+  }
+
   return {
-    /** Runs the first check now; in auto mode, keeps checking. */
+    /**
+     * Runs the first check now; in auto mode, keeps checking. If a check is too
+     * soon, it only schedules one (auto) or does nothing (manual).
+     */
     start(): void {
       if (started || stopped) return;
       started = true;
       // A check already running schedules the next one when it ends.
-      if (!running) void run();
+      if (running) return;
+      const wait = holdOff();
+      if (wait > 0) schedule(wait);
+      else void run();
     },
 
     /**
@@ -314,10 +334,7 @@ export function createSync({
      */
     check(): Promise<void> {
       if (running) return running;
-      const tooSoon =
-        (lastStart !== undefined && within(lastStart, FLOOR)) ||
-        (backoff !== undefined && within(backoff.since, backoff.ms));
-      return stopped || tooSoon ? Promise.resolve() : run();
+      return stopped || holdOff() > 0 ? Promise.resolve() : run();
     },
 
     status(): SyncStatus {

@@ -149,6 +149,8 @@ const httpError = (status: number, retryAfterMs?: number) =>
 const entryError = (status: number) =>
   new CalDavError(`CalDAV response has a failed entry: HTTP ${status}`, status);
 const offline = () => new CalDavError("CalDAV request failed: TypeError");
+const refused = (message: string) =>
+  new CalDavError(message, undefined, undefined, false, false, true);
 
 let dir: string;
 let cache: Cache;
@@ -308,6 +310,52 @@ describe("a later check", () => {
     });
     await sync.check();
     expect(names("a")).toEqual([]);
+  });
+});
+
+describe("lastSyncedAt", () => {
+  /** Answers the next request of a kind only after `ms`. */
+  function delay(
+    server: ReturnType<typeof fakeICloud>,
+    method: "syncChanges" | "fetchResources",
+    ms: number,
+  ) {
+    const real = server.client[method].getMockImplementation() as (
+      ...args: unknown[]
+    ) => Promise<never>;
+    server.client[method].mockImplementationOnce((async (
+      ...args: unknown[]
+    ) => {
+      await new Promise((r) => setTimeout(r, ms));
+      return real(...args);
+    }) as never);
+  }
+
+  it("of an unchanged calendar is when the home was listed", async () => {
+    const { server, sync } = await synced();
+    server.put("a", "new");
+    delay(server, "fetchResources", 40 * SECOND);
+    const check = sync.check();
+    await later(40 * SECOND);
+    await check;
+    expect(cached("b").lastSyncedAt).toBe(START + MINUTE);
+  });
+
+  it("of a synced calendar is when the last change list was asked for", async () => {
+    const { server, sync } = await synced();
+    server.put("a", "x", "y");
+    server.client.syncChanges.mockImplementationOnce(async () => {
+      await new Promise((r) => setTimeout(r, 10 * SECOND));
+      return page("a", [["x", 3]], "p1", true);
+    });
+    server.client.syncChanges.mockImplementationOnce(async () => {
+      await new Promise((r) => setTimeout(r, 10 * SECOND));
+      return page("a", [["y", 4]], "t4", false);
+    });
+    const check = sync.check();
+    await later(20 * SECOND);
+    await check;
+    expect(cached("a").lastSyncedAt).toBe(START + MINUTE + 10 * SECOND);
   });
 });
 
@@ -498,6 +546,11 @@ describe("one failing calendar", () => {
     ["a 401 on one entry of a 207", entryError(401)],
     ["a 503 on one entry of a 207", entryError(503)],
     ["an unexpected error", new Error(`boom ${id("a")}`)],
+    ["a URL the client can't parse", refused("Malformed CalDAV URL")],
+    [
+      "a request the guard refused",
+      refused("CalDAV request failed: Refused: not an iCloud HTTPS host"),
+    ],
   ])("does not stop the others: %s", async (_, error) => {
     const { server, sync } = await synced();
     server.put("a", "new");
@@ -688,6 +741,15 @@ describe("manual mode", () => {
     expect(server.client.listCalendars).toHaveBeenCalledTimes(2);
   });
 
+  it("does not check at start right after a check", async () => {
+    const server = fakeICloud("a");
+    const sync = setup(server);
+    await sync.check();
+    sync.start();
+    await later(48 * HOUR);
+    expect(server.client.listCalendars).toHaveBeenCalledOnce();
+  });
+
   it("checks at most once a minute, counted from the start", async () => {
     const server = fakeICloud("a");
     const list = server.client.listCalendars.getMockImplementation();
@@ -743,13 +805,34 @@ describe("auto mode", () => {
     expect(server.client.listCalendars).toHaveBeenCalledTimes(3);
   });
 
-  it("starts even right after a check", async () => {
+  it("started right after a check, waits out the rest of the minute", async () => {
     const server = fakeICloud("a");
     const sync = setup(server, "auto");
     await sync.check();
+    await later(5 * SECOND);
     sync.start();
+    await later(55 * SECOND - 1);
+    expect(server.client.listCalendars).toHaveBeenCalledOnce();
+    await later(1);
+    expect(server.client.listCalendars).toHaveBeenCalledTimes(2);
     await later(5 * MINUTE);
     expect(server.client.listCalendars).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ["a rejected password", httpError(401), HOUR],
+    ["a 429 with Retry-After", httpError(429, 2 * HOUR), 2 * HOUR],
+  ])("started after %s, waits out the backoff", async (_, error, wait) => {
+    const server = fakeICloud("a");
+    server.client.listCalendars.mockRejectedValueOnce(error);
+    const sync = setup(server, "auto");
+    await sync.check();
+    await later(5 * SECOND);
+    sync.start();
+    await later(wait - 5 * SECOND - 1);
+    expect(server.client.listCalendars).toHaveBeenCalledOnce();
+    await later(1);
+    expect(server.client.listCalendars).toHaveBeenCalledTimes(2);
   });
 });
 

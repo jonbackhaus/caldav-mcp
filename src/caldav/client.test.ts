@@ -607,6 +607,22 @@ describe("failures", () => {
     });
   });
 
+  it.each([
+    ["a redirect the guard refuses", "https://example.com/", true],
+    ["a URL that can't be parsed", undefined, true],
+    ["a transport error", new TypeError("fetch failed"), false],
+  ])("tells a refusal from a network error: %s", async (_, cause, refused) => {
+    const { client } = setup(
+      cause instanceof Error
+        ? cause
+        : cause
+          ? new Response(null, { status: 302, headers: { location: cause } })
+          : xml(self + item("https://[x", etag('"1"'))),
+    );
+    const error = await failure(client.listEtags(CAL));
+    expect(error).toMatchObject({ status: undefined, refused });
+  });
+
   it("works again after a 429", async () => {
     const { client } = setup(new Response("", { status: 429 }), xml(self));
     await failure(client.listEtags(CAL));

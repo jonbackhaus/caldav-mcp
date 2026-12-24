@@ -33,6 +33,11 @@ export class CalDavError extends Error {
     readonly invalidSyncToken = false,
     /** `status` is the HTTP response's own, not that of an entry in a 207. */
     readonly fromHttp = false,
+    /**
+     * This client gave up on the request itself: the guard refused it, or its
+     * URL can't be parsed. Says nothing about the network or the server.
+     */
+    readonly refused = false,
   ) {
     super(message);
   }
@@ -109,7 +114,14 @@ function requireMultistatus(send: typeof fetch): typeof fetch {
       body = await res.text();
     } catch (e) {
       // No cause: the original error can quote URLs.
-      throw new CalDavError(`CalDAV request failed: ${describe(e)}`);
+      throw new CalDavError(
+        `CalDAV request failed: ${describe(e)}`,
+        undefined,
+        undefined,
+        false,
+        false,
+        e instanceof GuardError,
+      );
     }
     if (res.status !== 207) {
       throw new CalDavError(
@@ -144,7 +156,14 @@ function resolve(href: string, base: string): URL {
   try {
     return new URL(href, base);
   } catch {
-    throw new CalDavError("Malformed CalDAV URL");
+    throw new CalDavError(
+      "Malformed CalDAV URL",
+      undefined,
+      undefined,
+      false,
+      false,
+      true,
+    );
   }
 }
 
