@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 
 export type Scope = "calendar:read" | "calendar:write";
 const SCOPES: readonly string[] = ["calendar:read", "calendar:write"];
+const KEYS: readonly string[] = ["id", "tokenHash", "scopes", "calendars"];
 
 export interface Client {
   readonly id: string;
@@ -38,6 +39,9 @@ export function parseClientRegistry(input: unknown): ClientRegistry {
     if (typeof raw !== "object" || raw === null)
       throw new Error(`${where}: not an object`);
     const r = raw as Record<string, unknown>;
+    // A misspelled "calendars" would otherwise allow every calendar.
+    if (!Object.keys(r).every((k) => KEYS.includes(k)))
+      throw new Error(`${where}: unknown key`);
     if (typeof r.id !== "string" || r.id === "")
       throw new Error(`${where}: invalid id`);
     if (seen.has(r.id)) throw new Error(`${where}: duplicate id`);
@@ -74,7 +78,15 @@ export function parseClientRegistry(input: unknown): ClientRegistry {
 export async function loadClientRegistry(
   path: string,
 ): Promise<ClientRegistry> {
-  return parseClientRegistry(JSON.parse(await readFile(path, "utf8")));
+  const text = await readFile(path, "utf8");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // JSON.parse quotes the text in its message.
+    throw new Error("clients registry is not valid JSON");
+  }
+  return parseClientRegistry(parsed);
 }
 
 /** Authenticate an `Authorization: Bearer <token>` header value. */

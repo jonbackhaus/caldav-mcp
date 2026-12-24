@@ -59,6 +59,46 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...valid, PORT: "99999" })).toThrow("PORT");
   });
 
+  it("defaults the query and sync settings", () => {
+    expect(loadConfig(valid)).toMatchObject({
+      syncMode: "auto",
+      referenceZone: "America/New_York",
+      maxWindowDays: 366,
+    });
+  });
+
+  it("honours the query and sync settings", () => {
+    const c = loadConfig({
+      ...valid,
+      SYNC_MODE: "manual",
+      REFERENCE_TIME_ZONE: "Europe/Paris",
+      MAX_WINDOW_DAYS: "31",
+    });
+    expect(c).toMatchObject({
+      syncMode: "manual",
+      referenceZone: "Europe/Paris",
+      maxWindowDays: 31,
+    });
+  });
+
+  it.each([
+    ["SYNC_MODE", "sometimes-secret"],
+    ["REFERENCE_TIME_ZONE", "Mars/Secret"],
+    ["REFERENCE_TIME_ZONE", "+05:00"],
+    ["MAX_WINDOW_DAYS", "0"],
+    ["MAX_WINDOW_DAYS", "-1"],
+    ["MAX_WINDOW_DAYS", "1.5"],
+    ["MAX_WINDOW_DAYS", "many"],
+  ])("rejects %s=%s by name only", (name, value) => {
+    expect(() => loadConfig({ ...valid, [name]: value })).toThrow(ConfigError);
+    try {
+      loadConfig({ ...valid, [name]: value });
+    } catch (e) {
+      expect((e as Error).message).toContain(name);
+      if (value.length > 3) expect((e as Error).message).not.toContain(value);
+    }
+  });
+
   it("never includes secret values in errors", () => {
     try {
       loadConfig({ ...valid, CLIENT_REGISTRY_PATH: "", PORT: "x" });

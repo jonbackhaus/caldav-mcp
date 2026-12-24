@@ -1,5 +1,5 @@
 /**
- * The list_events core (ADR-0001 D3 allowlist, D5): reads the cache, expands,
+ * The query core (ADR-0001 D3 allowlist, D5): reads the cache, expands,
  * filters and sorts. It knows nothing about MCP or syncing.
  */
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -40,6 +40,21 @@ export interface ListEventsResult {
   warnings: Warning[];
 }
 
+export interface CalendarSummary {
+  id: string;
+  name: string;
+  kind: CachedCalendar["kind"];
+  color: string | null;
+  lastSyncedAt: string | null;
+  stale: boolean;
+}
+
+export interface ListCalendarsResult {
+  calendars: CalendarSummary[];
+  asOf: string | null;
+  stale: boolean;
+}
+
 /** A request that can't be answered. Messages echo nothing of it. */
 export class QueryError extends Error {
   override name = "QueryError";
@@ -55,6 +70,7 @@ export interface QueryOptions {
 }
 
 const DAY = 86_400_000;
+const iso = (at: number) => new Date(at).toISOString();
 /** In auto mode, a calendar synced longer ago than this is stale (D9). */
 const STALE_AFTER_MS = 30 * 60_000;
 /** How long to work before letting the event loop have a turn. */
@@ -68,6 +84,8 @@ interface Known {
   /** What could not be read, so that it is not paid for again. */
   failures: Failures;
 }
+
+export type Query = ReturnType<typeof createQuery>;
 
 export function createQuery({
   cache,
@@ -148,6 +166,45 @@ export function createQuery({
     return mode === "auto" && at - c.lastSyncedAt > STALE_AFTER_MS;
   }
 
+  /** The allowlist (D3). Everything that is read goes through here. */
+  const visibleTo = (
+    calendars: readonly CachedCalendar[],
+    allowed: readonly string[] | undefined,
+  ) => calendars.filter((c) => allowed?.includes(c.id) ?? true);
+
+  /** How current an answer from `queried` is. */
+  function freshness(
+    queried: readonly CachedCalendar[],
+    visible: readonly CachedCalendar[],
+    at: number,
+  ): { asOf: string | null; stale: boolean } {
+    const synced = queried.flatMap((c) => c.lastSyncedAt ?? []);
+    return {
+      asOf: synced.length ? iso(Math.min(...synced)) : null,
+      // With nothing to see, as before the first sync, an empty answer must
+      // not read as a free schedule.
+      stale: !visible.length || queried.some((c) => isStale(c, at)),
+    };
+  }
+
+  function listCalendars(
+    allowedCalendars: readonly string[] | undefined,
+  ): ListCalendarsResult {
+    const visible = visibleTo(cache.calendars(), allowedCalendars);
+    const at = now();
+    return {
+      calendars: visible.map((c) => ({
+        id: c.id,
+        name: c.name,
+        kind: c.kind,
+        color: c.color ?? null,
+        lastSyncedAt: c.lastSyncedAt === undefined ? null : iso(c.lastSyncedAt),
+        stale: isStale(c, at),
+      })),
+      ...freshness(visible, visible, at),
+    };
+  }
+
   async function listEvents(
     request: ListEventsRequest,
     allowedCalendars: readonly string[] | undefined,
@@ -164,10 +221,8 @@ export function createQuery({
     let turn = performance.now();
     // Read together, without a turn between, so a sync cannot come in between.
     const calendars = cache.calendars();
-    const selected = select(
-      calendars.filter((c) => allowedCalendars?.includes(c.id) ?? true),
-      request,
-    );
+    const visible = visibleTo(calendars, allowedCalendars);
+    const selected = select(visible, request);
     const resources = cache.resources(selected.map((c) => c.id));
     const at = now();
     forget(calendars, selected, resources);
@@ -203,7 +258,6 @@ export function createQuery({
         order(a.event.recurrenceId ?? "", b.event.recurrenceId ?? ""),
     );
 
-    const synced = selected.flatMap((c) => c.lastSyncedAt ?? []);
     const warnings = selected.flatMap((c): Warning[] => {
       const calendar = { calendarId: c.id, calendarName: c.name };
       const count = unreadable.get(c.id);
@@ -219,11 +273,10 @@ export function createQuery({
 
     return {
       events: found.map((f) => f.event),
-      asOf: synced.length ? new Date(Math.min(...synced)).toISOString() : null,
-      stale: selected.some((c) => isStale(c, at)),
+      ...freshness(selected, visible, at),
       warnings,
     };
   }
 
-  return { listEvents };
+  return { listCalendars, listEvents };
 }

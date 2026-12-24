@@ -7,6 +7,10 @@ export interface Config {
   port: number;
   dataDir: string;
   healthPingUrl: string | undefined;
+  syncMode: "auto" | "manual";
+  /** IANA zone for all-day and floating events (D6). */
+  referenceZone: string;
+  maxWindowDays: number;
 }
 
 /** Thrown for bad configuration. Messages name variables, never values. */
@@ -15,6 +19,17 @@ export class ConfigError extends Error {
 }
 
 type Env = Record<string, string | undefined>;
+
+function isIanaZone(name: string): boolean {
+  // Newer runtimes also accept bare offsets, which the expansion does not.
+  if (!/^[A-Za-z]/.test(name)) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: name });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function loadConfig(env: Env = process.env): Config {
   const problems: string[] = [];
@@ -41,6 +56,21 @@ export function loadConfig(env: Env = process.env): Config {
     }
   }
 
+  const syncMode = env.SYNC_MODE?.trim() || "auto";
+  if (syncMode !== "auto" && syncMode !== "manual") {
+    problems.push("SYNC_MODE must be auto or manual");
+  }
+
+  const referenceZone = env.REFERENCE_TIME_ZONE?.trim() || "America/New_York";
+  if (!isIanaZone(referenceZone)) {
+    problems.push("REFERENCE_TIME_ZONE must be an IANA time zone name");
+  }
+
+  const maxWindowDays = Number(env.MAX_WINDOW_DAYS?.trim() || 366);
+  if (!Number.isInteger(maxWindowDays) || maxWindowDays < 1) {
+    problems.push("MAX_WINDOW_DAYS must be a positive integer");
+  }
+
   if (problems.length > 0) {
     throw new ConfigError(`Invalid configuration: ${problems.join("; ")}`);
   }
@@ -52,5 +82,8 @@ export function loadConfig(env: Env = process.env): Config {
     port,
     dataDir: env.DATA_DIR?.trim() || "/data",
     healthPingUrl: env.HEALTHCHECK_PING_URL?.trim() || undefined,
+    syncMode: syncMode as Config["syncMode"],
+    referenceZone,
+    maxWindowDays,
   };
 }
