@@ -402,7 +402,7 @@ export function createCalDavClient({
         for (const href of batch) {
           const r = answers.get(pathKey(href, url));
           if (!r) throw incomplete("no answer for a requested resource");
-          if (r.status === 404) {
+          if (isGone(r)) {
             missing.push(href);
             continue;
           }

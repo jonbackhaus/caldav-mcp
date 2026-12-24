@@ -501,6 +501,10 @@ describe("fetchResources", () => {
     ],
     ["no calendar data", item(href(1), etag("1"))],
     [
+      "only 404 properties",
+      item(href(1), propstat("<getetag/><c:calendar-data/>", "404 Not Found")),
+    ],
+    [
       "refused calendar data",
       item(href(1), etag("1"), propstat("<c:calendar-data/>", "403 Forbidden")),
     ],

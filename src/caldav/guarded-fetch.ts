@@ -35,12 +35,12 @@ export function createGuardedFetch({
   minIntervalMs = 1000,
 }: GuardedFetchOptions = {}): typeof fetch {
   let queue: Promise<unknown> = Promise.resolve();
-  let nextStart = 0;
+  let nextStart = 0; // performance.now(): a clock change must not stall requests
 
   const sendOne = async (url: URL, init: RequestInit): Promise<Response> => {
-    const wait = nextStart - Date.now();
+    const wait = nextStart - performance.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    nextStart = Date.now() + minIntervalMs;
+    nextStart = performance.now() + minIntervalMs;
 
     const res = await send(url.href, {
       ...init,
