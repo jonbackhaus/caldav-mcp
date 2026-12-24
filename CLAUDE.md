@@ -75,8 +75,8 @@ code as `src/**/*.test.ts`. Write the failing test first.
 
 A long-running **calendar broker**: an MCP server (Streamable HTTP) that reads
 iCloud calendars over CalDAV and serves them to local agents/bots on the LAN.
-See `docs/adr/0001-broker-architecture.md` (a draft until its decision beads
-are ratified). Core invariants:
+See `docs/adr/0001-broker-architecture.md` (ratified 2026-12-23). Core
+invariants:
 
 - **The broker is the security boundary.** The iCloud app-specific password
   grants full read/write to calendars and contacts and cannot be scoped. Only
