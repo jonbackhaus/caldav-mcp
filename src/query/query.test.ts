@@ -249,7 +249,7 @@ describe("calendars", () => {
     expect(await list({}, [])).toEqual({
       events: [],
       asOf: null,
-      stale: false,
+      stale: true,
       warnings: [],
     });
   });
@@ -329,6 +329,78 @@ describe("freshness", () => {
     });
     cache.recordError("/s/", "synthetic failure");
     expect((await freshness()).stale).toBe(true);
+  });
+});
+
+describe("no visible calendar", () => {
+  it.each(["auto", "manual"] as const)(
+    "is stale, never an empty schedule, in %s mode",
+    async (mode) => {
+      const core = query({ mode });
+      const nothing = { asOf: null, stale: true };
+      expect(await core.listEvents(OCTOBER, undefined)).toEqual({
+        ...nothing,
+        events: [],
+        warnings: [],
+      });
+      expect(core.listCalendars(undefined)).toEqual({
+        ...nothing,
+        calendars: [],
+      });
+    },
+  );
+
+  it("is so when the allowlist hides all of them", async () => {
+    calendars(listing("/a/"));
+    store("/a/", {});
+    expect(query().listCalendars(["/nowhere/"])).toEqual({
+      calendars: [],
+      asOf: null,
+      stale: true,
+    });
+  });
+});
+
+describe("listCalendars", () => {
+  it("returns the visible calendars with their freshness", () => {
+    calendars(
+      { ...listing("/a/", "Home"), color: "#112233" },
+      listing("/b/", "New"),
+      listing("/s/", "Feed", "subscription"),
+      listing("/x/", "Hidden"),
+    );
+    store("/a/", {}, { syncedAt: NOW - MINUTE });
+    expect(query().listCalendars(["/a/", "/b/", "/s/"])).toEqual({
+      calendars: [
+        {
+          id: "/a/",
+          name: "Home",
+          kind: "calendar",
+          color: "#112233",
+          lastSyncedAt: "2026-10-15T11:59:00.000Z",
+          stale: false,
+        },
+        {
+          id: "/b/",
+          name: "New",
+          kind: "calendar",
+          color: null,
+          lastSyncedAt: null,
+          stale: true,
+        },
+        {
+          id: "/s/",
+          name: "Feed",
+          kind: "subscription",
+          color: null,
+          lastSyncedAt: null,
+          stale: false,
+        },
+      ],
+      asOf: "2026-10-15T11:59:00.000Z",
+      stale: true,
+    });
+    expect(query().listCalendars(["/a/"]).stale).toBe(false);
   });
 });
 

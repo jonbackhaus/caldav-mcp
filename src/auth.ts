@@ -74,7 +74,15 @@ export function parseClientRegistry(input: unknown): ClientRegistry {
 export async function loadClientRegistry(
   path: string,
 ): Promise<ClientRegistry> {
-  return parseClientRegistry(JSON.parse(await readFile(path, "utf8")));
+  const text = await readFile(path, "utf8");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // JSON.parse quotes the text in its message.
+    throw new Error("clients registry is not valid JSON");
+  }
+  return parseClientRegistry(parsed);
 }
 
 /** Authenticate an `Authorization: Bearer <token>` header value. */

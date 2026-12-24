@@ -1,0 +1,135 @@
+/** Wires the core to the HTTP front, and takes it down again. */
+import { mkdirSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import { type ClientRegistry, loadClientRegistry } from "./auth.js";
+import { openCache } from "./cache/cache.js";
+import { type CalDavClient, createCalDavClient } from "./caldav/client.js";
+import { type Config, ConfigError } from "./config.js";
+import { createHttpServer } from "./http.js";
+import { errorName, type Log } from "./log.js";
+import { createMcpServer } from "./mcp/server.js";
+import { createQuery, type Query } from "./query/query.js";
+import { createSync } from "./sync/sync.js";
+
+const DAY = 86_400_000;
+/** Short of the 10 s that `docker stop` allows. */
+const SHUTDOWN_MS = 8000;
+
+export interface App {
+  port: number;
+  close(): Promise<void>;
+}
+
+export interface AppOptions {
+  log: Log;
+  client?: CalDavClient;
+}
+
+async function readRegistry(path: string): Promise<ClientRegistry> {
+  try {
+    return await loadClientRegistry(path);
+  } catch (e) {
+    // The registry's own messages quote nothing of the file.
+    const why = (e as NodeJS.ErrnoException).code ?? (e as Error).message;
+    throw new ConfigError(`CLIENT_REGISTRY_PATH: cannot load: ${why}`);
+  }
+}
+
+/**
+ * The first query after a start takes seconds, as it expands every resource.
+ * One day is enough for that, and within any configured maximum.
+ */
+export async function warmUp(
+  query: Pick<Query, "listEvents">,
+  log: Log,
+): Promise<void> {
+  const start = new Date();
+  const end = new Date(start.getTime() + DAY);
+  try {
+    await query.listEvents({ start, end }, undefined);
+  } catch (e) {
+    log({ level: "error", msg: "warm-up failed", error: errorName(e) });
+  }
+}
+
+export async function startApp(
+  config: Config,
+  {
+    log,
+    client = createCalDavClient({
+      appleId: config.appleId,
+      appPassword: config.appPassword,
+    }),
+  }: AppOptions,
+): Promise<App> {
+  const registry = await readRegistry(config.clientRegistryPath);
+  mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
+  const cache = openCache(join(config.dataDir, "cache.db"));
+  const mode = config.syncMode;
+  const sync = createSync({ client, cache, mode, log });
+  const query = createQuery({
+    cache,
+    mode,
+    referenceZone: config.referenceZone,
+    maxWindowDays: config.maxWindowDays,
+  });
+  const server = createHttpServer({
+    registry,
+    log,
+    mcpServer: (c) => createMcpServer(c, { query, sync, mode, log }),
+  });
+
+  let closing = false;
+  async function close(): Promise<void> {
+    closing = true;
+    const closed = new Promise<void>((done) => server.close(() => done()));
+    await sync.stop();
+    await closed;
+    cache.close();
+  }
+
+  // Once for a cache kept from before, and once for what the first check got.
+  if (cache.calendars().length) void warmUp(query, log);
+  sync.start();
+  void sync.check().then(() => (closing ? undefined : warmUp(query, log)));
+
+  try {
+    await new Promise<void>((done, fail) => {
+      server.once("error", fail);
+      server.listen(config.port, () => {
+        server.off("error", fail);
+        done();
+      });
+    });
+  } catch (e) {
+    // Not awaited: a hung iCloud request must not delay the failing exit.
+    void close();
+    throw e;
+  }
+  const { port } = server.address() as AddressInfo;
+  log({ msg: "listening", port });
+  return { port, close };
+}
+
+/** What a stop signal runs. Neither a second one nor a hang can block exit. */
+export function shutdownHandler(
+  close: () => Promise<void>,
+  exit: (code: number) => void,
+): () => void {
+  let closing = false;
+  return () => {
+    if (closing) {
+      exit(1);
+      return;
+    }
+    closing = true;
+    const timer = setTimeout(() => exit(1), SHUTDOWN_MS);
+    close()
+      .then(
+        () => exit(0),
+        () => exit(1),
+      )
+      .finally(() => clearTimeout(timer));
+  };
+}

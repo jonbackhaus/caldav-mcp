@@ -142,7 +142,13 @@ interface BrokerEvent {
   apply, and whatever they cut off is counted. A damaged part of a calendar that
   isn't an event counts too, since it may have hidden one.
 - An event without duration that starts exactly at `start` is included.
-- An empty `calendarIds` or `calendarNames` list selects nothing.
+- An empty `calendarIds` or `calendarNames` list selects nothing. The MCP tool
+  rejects such a list with an error instead (decided 2026-12-24): an empty
+  result would read as "no events".
+- `get_event({ calendarId, uid, start, recurrenceId? })` re-reads one
+  occurrence that `list_events` returned. It answers `event` (or `null`) with
+  `asOf`, `stale` and `warnings`, so "gone" can be told from "unreadable", and
+  never picks one of several matches.
 - Every response carries `warnings`, each with `calendarId` and `calendarName`:
   `unreadable_events` with a `count`, or `not_synced` for a calendar that was
   never synced.
@@ -152,7 +158,10 @@ interface BrokerEvent {
   `stale` is true if any queried calendar has a sync error or was never synced,
   or, in `auto` mode only (D8), was last synced more than 30 minutes ago. A
   subscription that was never synced only gets the warning, because feeds are
-  not fetched yet and every answer would otherwise be stale.
+  not fetched yet and every answer would otherwise be stale. If the client can
+  see no calendar at all, as before the first sync, `stale` is true and `asOf`
+  is `null` (amended 2026-12-24), so that nothing never reads as a free
+  schedule.
 
 ### D6. Time zones — **decided 2026-11-19: `America/New_York`**
 
