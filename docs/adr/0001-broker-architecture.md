@@ -159,25 +159,40 @@ own zone.
   with EXDATE, moved instance, canceled instance, `THISANDFUTURE` splits, DST
   transitions, all-day multi-day, floating times, and `UNTIL`/`COUNT`.
 
-### D8. Cache and sync — **open: `decision` bead "sync cadence and retention"**
+### D8. Cache and sync — **decided 2026-12-23: automatic by default, manual optional**
 
 - **SQLite** cache (`node:sqlite`, built into Node ≥ 22.13, so there is no
   native module to compile; fall back to `better-sqlite3` if it misbehaves).
   Tables: `calendars` (id, name, color, ctag, sync_token, last_synced_at,
   last_error) and `resources` (calendar_id, href, etag, ics, uid). It holds raw
   iCalendar; expansion happens on read.
-- **Sync loop:** every *N* minutes per calendar, check the `getctag`. If it
-  changed, run `sync-collection` (RFC 6578) with the stored sync-token. If the
-  token is rejected, do a full ETag diff (`PROPFIND` hrefs+etags, then
-  multiget only what changed). **Never use `calendar-query` to find out what
-  exists:** iCloud silently leaves events out of it (spike S6). `tsdav` covers all three, and iCloud honors
-  all three (spike S4). A rejected token is a 403 with `valid-sync-token`.
-- Recommendation: *N* = 5 minutes, with jitter, exponential backoff on 429/5xx
-  and a hard floor of 1 minute. Keep **all** resources (calendars are small).
-  Expansion is bounded by the query window, not by storage.
+- **Checking for changes:** list the calendar home once; that single request
+  returns every calendar's `getctag`. For each one that changed, run
+  `sync-collection` (RFC 6578) with the stored sync-token, then
+  `calendar-multiget` for the changed resources. If the token is rejected (403
+  with `valid-sync-token`), do a full ETag diff: `PROPFIND` hrefs+etags, then
+  multiget only what changed.
+- **Never use `calendar-query` to find out what exists:** iCloud silently leaves
+  events out of it (spike S6).
+- **Daily reconcile:** once a day, compare a full ETag listing with the cache,
+  to catch anything the incremental path missed.
+- **Retention:** keep **all** resources (about 16 MB today). Expansion is
+  bounded by the query window, not by storage.
+- **Sync mode**, one broker-wide setting:
+  - **`auto` (default):** check iCloud every 5 minutes, with jitter, and refresh
+    webcal feeds (D13) every 10 minutes.
+  - **`manual`:** no background schedule. A query first runs the same check
+    (about 0.14 s when nothing changed), then answers. Queries within 1 minute
+    of the last check use the cache, and simultaneous queries share one check.
+    The initial full sync (about 45 s) still runs at startup, and the daily
+    reconcile runs with the first query after it falls due. If the check
+    fails, the query is answered from the cache with `stale: true`.
+- **Backoff:** on 429 or 5xx, honor `Retry-After`; otherwise back off
+  exponentially up to 30 minutes. Never check more than once a minute.
 - If iCloud is unreachable, reads keep serving the cache, with `stale: true`.
 - Auth failure (revoked app-specific password, 401) is its own state. Retrying
-  won't fix it, so it goes straight to `/health` as `auth_failed`.
+  won't fix it, so it goes straight to `/health` as `auth_failed` and is
+  retried only once an hour.
 
 ### D9. Observability — **decided 2026-11-19: healthchecks.io push**
 
@@ -194,6 +209,13 @@ own zone.
   broker, host down), healthchecks.io alerts a human. On `auth_failed` the
   broker also pings the check's `/fail` endpoint so the alert fires at once.
   The ping carries no calendar data. `/health` stays as the local diagnostic.
+- **Webcal feeds get their own healthchecks.io check** (decided 2026-12-23),
+  which alerts after 6 hours without a successful refresh of every allowlisted
+  feed. A feed outage is noticed but doesn't look like an iCloud failure.
+- **In `manual` sync mode (D8) neither check is pinged**, because silence would
+  only mean that nobody asked. Nothing pages a human in that mode: failures
+  show up as `stale` in responses and on `/health`, where age alone doesn't
+  count as stale.
 
 ### D10. Secrets
 
@@ -247,10 +269,9 @@ Without a separate fetch they would look empty, a silent failure.
 - Feeds may offer no `ETag` or `Last-Modified` (the one tested doesn't), so a
   change is detected by comparing content with the previous copy.
 
-Still open: the refresh interval, and whether a failing feed should page
-(D9), both settled with D8. Feed events also have no `etag` or `href` of their
-own, so how they fill those `BrokerEvent` fields (D4) is settled when this is
-built.
+The refresh interval is in D8 and alerting in D9. Feed events have no `etag` or
+`href` of their own, so how they fill those `BrokerEvent` fields (D4) is settled
+when this is built.
 
 ## Consequences
 

@@ -224,14 +224,5 @@ address does not.** All six event calendars were synced both ways.
   was deliberately not probed.
 - **Auth failure** is the clean 401 from S0. It was not repeated.
 
-**Recommendation (for cm-5c2.1, not decided):**
-
-- Every 5 minutes, list the home once and run `sync-collection` plus
-  `calendar-multiget` only for calendars whose ctag changed.
-- Once a day, compare a full ETag listing with the cache to catch drift.
-- Keep all events; the whole set is 16 MB.
-- On 429 or 5xx, honor `Retry-After`, otherwise back off exponentially up to 30
-  minutes. On 401, report `auth_failed` and retry only hourly.
-- Refresh webcal feeds every 10 minutes. Give them their own healthchecks.io
-  check that alerts after 6 hours without a successful refresh, so a feed outage
-  is noticed but doesn't look like an iCloud failure.
+**Decision:** check every 5 minutes by default, with a manual mode that checks
+only when queried. See ADR-0001 D8 and D9.
