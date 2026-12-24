@@ -143,15 +143,25 @@ All-day and floating events have no zone, so the broker needs a **reference
 timezone** to place them on the timeline for overlap queries and Date
 conversion. **Decided:** one broker-wide IANA zone in config, default
 `America/New_York`, with no per-client override in v1. Zoned events are
-converted using their own VTIMEZONE (registered with ical.js per resource),
-falling back to the IANA database by TZID. Output offsets are in the event's
+converted using their own VTIMEZONE (read per resource, never registered
+globally), falling back to the IANA database by TZID. Output offsets are in the event's
 own zone.
 
 ### D7. Recurrence — **decided 2026-12-23: client-side expansion**
 
-- Expand **in the broker** with `ical.js`: RRULE/RDATE, EXDATE, and
-  RECURRENCE-ID overrides (moved instances, per-instance status changes such as
-  a canceled occurrence), honoring each resource's VTIMEZONE.
+- Expand **in the broker**: RRULE/RDATE, EXDATE, and RECURRENCE-ID overrides
+  (moved instances, per-instance status changes such as a canceled occurrence),
+  honoring each resource's VTIMEZONE.
+- **`ical.js` only parses; the rule engine is our own** (amended 2026-12-24).
+  Its iterator returns wrong instances for some valid rules without an error: a
+  yearly February 29 event lands on March 1, and BYSETPOS is ignored in some
+  rules. Over all 6,495 real events both engines gave identical results for
+  2021 to 2027.
+- **DTSTART is always an occurrence**, even if it doesn't match its own rule
+  (decided 2026-12-24). RFC 5545 counts it as the first instance but leaves the
+  rest undefined.
+- Input that can't be expanded completely raises an error, never a partial
+  result.
 - We don't use CalDAV `<C:expand>`. iCloud supports it but silently stops at
   about 50 occurrences per series (spike S5); up to that point it agreed with
   ical.js on every occurrence compared. The cache stores **raw resources** and
