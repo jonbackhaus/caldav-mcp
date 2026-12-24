@@ -1,6 +1,7 @@
 /**
- * The HTTP front: one stateless MCP endpoint. Every request authenticates and
- * gets its own server and transport (ADR-0001 D2, D3).
+ * The HTTP front: one stateless MCP endpoint, where every request authenticates
+ * and gets its own server and transport (ADR-0001 D2, D3), and /health, which
+ * needs no token (D9).
  */
 import {
   createServer,
@@ -12,6 +13,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { authenticate, type Client, type ClientRegistry } from "./auth.js";
 import { errorName, type Log } from "./log.js";
+import type { Health } from "./ops/health.js";
 
 /** Far more than any tool's arguments need. */
 export const MAX_BODY_BYTES = 64 * 1024;
@@ -20,6 +22,8 @@ export interface HttpOptions {
   registry: ClientRegistry;
   mcpServer: (client: Client) => McpServer;
   log: Log;
+  /** Only reads memory: anyone can ask, as often as they like. */
+  health: () => Health;
 }
 
 /** An answer to a request that never reaches MCP. */
@@ -55,6 +59,7 @@ export function createHttpServer({
   registry,
   mcpServer,
   log,
+  health,
 }: HttpOptions): Server {
   async function mcp(req: IncomingMessage, res: ServerResponse) {
     // Before the body is read, and with one answer for every reason.
@@ -112,10 +117,21 @@ export function createHttpServer({
     await transport.handleRequest(req, res, body);
   }
 
+  function reportHealth(res: ServerResponse): void {
+    const { code, body } = health();
+    res.writeHead(code, {
+      "cache-control": "no-store",
+      "content-type": "application/json",
+    });
+    res.end(JSON.stringify(body));
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const [path] = (req.url ?? "").split("?");
-    // The unauthenticated /health route goes here (cm-i84.3).
-    if (path !== "/mcp") refuse(res, 404);
+    if (path === "/health") {
+      if (req.method !== "GET") refuse(res, 405, { allow: "GET" });
+      else reportHealth(res);
+    } else if (path !== "/mcp") refuse(res, 404);
     else if (req.method !== "POST") refuse(res, 405, { allow: "POST" });
     else await mcp(req, res);
   }

@@ -963,3 +963,83 @@ describe("stop", () => {
     expect(logged).toEqual([]);
   });
 });
+
+describe("onPass", () => {
+  const run = async (server: ReturnType<typeof fakeICloud>) => {
+    const passed = vi.fn();
+    const sync = createSync({
+      client: server.client,
+      cache,
+      mode: "manual",
+      onPass: passed,
+    });
+    await sync.check();
+    return { sync, passed };
+  };
+  const result = (
+    succeeded: boolean,
+    loggedIn: boolean,
+    authFailed = false,
+  ) => ({
+    succeeded,
+    loggedIn,
+    authFailed,
+  });
+
+  it("tells whether the login worked and every calendar did", async () => {
+    const server = fakeICloud("a");
+    expect((await run(server)).passed).toHaveBeenCalledExactlyOnceWith(
+      result(true, true),
+    );
+  });
+
+  it.each([
+    ["offline", offline(), result(false, false)],
+    ["rejected", httpError(401), result(false, false, true)],
+  ])("is called after a pass that was %s", async (_, error, want) => {
+    const server = fakeICloud("a");
+    server.client.listCalendars.mockRejectedValueOnce(error);
+    expect((await run(server)).passed).toHaveBeenCalledExactlyOnceWith(want);
+  });
+
+  it("is told of a calendar that failed on its own", async () => {
+    const server = fakeICloud("a");
+    server.client.listEtags.mockRejectedValueOnce(entryError(500));
+    expect((await run(server)).passed).toHaveBeenCalledExactlyOnceWith(
+      result(false, true),
+    );
+  });
+
+  it("is not called once stop() has been", async () => {
+    const server = fakeICloud("a");
+    const passed = vi.fn();
+    const sync = createSync({
+      client: server.client,
+      cache,
+      mode: "manual",
+      onPass: passed,
+    });
+    const check = sync.check();
+    await sync.stop();
+    await check;
+    expect(passed).not.toHaveBeenCalled();
+  });
+
+  it("cannot disturb the sync by throwing", async () => {
+    const server = fakeICloud("a");
+    const sync = createSync({
+      client: server.client,
+      cache,
+      mode: "auto",
+      onPass: () => {
+        throw new Error("synthetic");
+      },
+    });
+    sync.start();
+    await expect(sync.check()).resolves.toBeUndefined();
+    expect(sync.status().state).toBe("ok");
+    await later(6 * MINUTE);
+    expect(server.client.listCalendars).toHaveBeenCalledTimes(2);
+    await sync.stop();
+  });
+});

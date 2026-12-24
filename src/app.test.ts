@@ -51,6 +51,7 @@ beforeEach(() => {
   sockets = [];
   releases = [];
   queried.length = 0;
+  pinged.mockClear();
   registry([
     {
       id: "bot",
@@ -145,12 +146,17 @@ function heldICloud() {
   return { client, release };
 }
 
+/** Pings go here: no test may reach the real service. */
+const pinged = vi.fn<typeof fetch>(async () => new Response("OK"));
+const PING_URL = "https://hc.example/synthetic-ping";
+
 async function start(
   overrides: Partial<Config> = {},
   client: CalDavClient = fakeICloud(),
 ): Promise<App> {
   const app = await startApp(config(overrides), {
     client,
+    pingFetch: pinged,
     log: (e) => void logs.push(e),
   });
   apps.push(app);
@@ -379,6 +385,107 @@ describe("startApp wiring", () => {
     queried.length = 0;
     await start({}, heldICloud().client);
     expect(queried).toHaveLength(1);
+  });
+});
+
+describe("/health and paging", () => {
+  const get = (app: App, path = "/health", init?: RequestInit) =>
+    fetch(`http://127.0.0.1:${app.port}${path}`, init);
+
+  it("answers without a token, telling only the age of the sync", async () => {
+    const app = await start();
+    await vi.waitFor(async () => expect((await get(app)).status).toBe(200));
+    const res = await get(app, "/health?x=1");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("content-type")).toBe("application/json");
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toEqual({
+      status: "ok",
+      lastSuccessfulSyncAt: expect.stringMatching(/^\d{4}-.*Z$/),
+      ageSeconds: expect.any(Number),
+    });
+    expect(Number.isInteger(body.ageSeconds)).toBe(true);
+  });
+
+  it.each(["POST", "HEAD", "DELETE"])("answers 405 to %s", async (method) => {
+    const res = await get(await start(), "/health", { method });
+    expect(res.status).toBe(405);
+    expect(res.headers.get("allow")).toBe("GET");
+  });
+
+  it("answers 503 while starting, and asks iCloud nothing", async () => {
+    const held = heldICloud();
+    const discover = vi.spyOn(held.client, "discover");
+    const app = await start({ syncMode: "manual" }, held.client);
+    for (let i = 0; i < 3; i++) {
+      const res = await get(app);
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({
+        status: "starting",
+        lastSuccessfulSyncAt: null,
+        ageSeconds: null,
+      });
+    }
+    expect(discover).toHaveBeenCalledOnce();
+  });
+
+  it("starts no check, even when one is due", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const client = fakeICloud();
+    const checks = vi.spyOn(client, "listCalendars");
+    const app = await start({ syncMode: "manual" }, client);
+    await vi.waitFor(async () => expect((await get(app)).status).toBe(200));
+    vi.setSystemTime(Date.now() + 86_400_000);
+    // In manual mode age alone is not staleness.
+    expect((await get(app)).status).toBe(200);
+    expect(checks).toHaveBeenCalledOnce();
+  });
+
+  it("goes by the configured mode and the clock", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const app = await start();
+    await vi.waitFor(async () => expect((await get(app)).status).toBe(200));
+    vi.setSystemTime(Date.now() + 31 * 60_000);
+    const res = await get(app);
+    expect(await res.json()).toMatchObject({ status: "stale" });
+  });
+
+  it("pings after a pass, and by the configured mode", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    await start({ healthPingUrl: PING_URL });
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(pinged.mock.calls.length).toBeGreaterThan(1);
+    expect(String(pinged.mock.calls[0]?.[0])).toBe(PING_URL);
+  });
+
+  it("pings once in manual mode", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const app = await start({ healthPingUrl: PING_URL, syncMode: "manual" });
+    await vi.advanceTimersByTimeAsync(600_000);
+    await listEvents(app);
+    expect(pinged).toHaveBeenCalledOnce();
+  });
+
+  it("aborts a ping in progress when closed", async () => {
+    pinged.mockImplementationOnce(
+      (_, init) =>
+        new Promise((_, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error()));
+        }),
+    );
+    const app = await start({ healthPingUrl: PING_URL });
+    await vi.waitFor(() => expect(pinged).toHaveBeenCalled());
+    await stop(app);
+    expect(pinged.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+  });
+
+  it("warns that paging is off without a URL", async () => {
+    await start();
+    expect(logs).toContainEqual({
+      level: "warn",
+      msg: "HEALTHCHECK_PING_URL is not set: paging is off",
+    });
+    expect(pinged).not.toHaveBeenCalled();
   });
 });
 

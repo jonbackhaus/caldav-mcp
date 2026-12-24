@@ -34,6 +34,16 @@ export interface SyncStatus {
   lastReconcile: { at: number; differences: number } | undefined;
 }
 
+/** How a finished pass went. */
+export interface PassResult {
+  /** Every calendar succeeded. */
+  succeeded: boolean;
+  /** iCloud accepted the password in this pass, whatever failed after that. */
+  loggedIn: boolean;
+  /** The password was rejected, and no login has worked since. */
+  authFailed: boolean;
+}
+
 export interface SyncOptions {
   client: CalDavClient;
   cache: Cache;
@@ -42,6 +52,8 @@ export interface SyncOptions {
   now?: () => number;
   random?: () => number;
   log?: (entry: Record<string, string | number>) => void;
+  /** Called after each pass, but not once stop() has been called. */
+  onPass?: (result: PassResult) => void;
 }
 
 /** What applySync records once the resources are stored. */
@@ -87,6 +99,7 @@ export function createSync({
   now = Date.now,
   random = Math.random,
   log = () => {},
+  onPass = () => {},
 }: SyncOptions) {
   let home: string | undefined;
   let running: Promise<void> | undefined;
@@ -222,7 +235,10 @@ export function createSync({
   }
 
   /** Returns how many calendars are failing; throws what ends the pass. */
-  async function syncAll(passStart: number): Promise<number> {
+  async function syncAll(
+    passStart: number,
+    result: PassResult,
+  ): Promise<number> {
     let calendars: CalendarInfo[];
     try {
       home ??= await live(client.discover());
@@ -232,6 +248,7 @@ export function createSync({
       throw e;
     }
     authFailed = false; // the login worked
+    result.loggedIn = true;
     cache.syncCalendars(calendars);
     const present = new Set(calendars.map((c) => c.id));
     for (const kept of [reconciled, failing]) {
@@ -279,27 +296,41 @@ export function createSync({
     }
   }
 
-  async function pass(passStart: number): Promise<void> {
+  async function pass(passStart: number, result: PassResult): Promise<void> {
     try {
-      const failed = await syncAll(passStart);
+      const failed = await syncAll(passStart, result);
       if (stopped) return;
       backoff = undefined;
       outcome = failed ? "error" : "ok";
-      if (!failed) lastSuccessfulSyncAt = now();
+      if (!failed) {
+        lastSuccessfulSyncAt = now();
+        result.succeeded = true;
+      }
     } catch (e) {
       if (!stopped) endPass(e);
+    }
+  }
+
+  function report(result: PassResult): void {
+    if (stopped) return;
+    try {
+      onPass({ ...result, authFailed });
+    } catch {
+      // The listener's trouble is not the sync's.
     }
   }
 
   function run(): Promise<void> {
     clearTimeout(timer);
     lastStart = now();
-    running = pass(lastStart)
+    const result = { succeeded: false, loggedIn: false, authFailed: false };
+    running = pass(lastStart, result)
       // Only a broken cache or logger gets here; status() already says error.
       .catch(() => {})
       .finally(() => {
         running = undefined;
         schedule();
+        report(result);
       });
     return running;
   }

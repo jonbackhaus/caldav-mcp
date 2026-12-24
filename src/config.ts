@@ -31,6 +31,16 @@ function isIanaZone(name: string): boolean {
   }
 }
 
+/** Credentials in a URL are refused too: fetch won't send such a request. */
+function isHttpsUrl(value: string): boolean {
+  try {
+    const { protocol, username, password } = new URL(value);
+    return protocol === "https:" && !username && !password;
+  } catch {
+    return false;
+  }
+}
+
 export function loadConfig(env: Env = process.env): Config {
   const problems: string[] = [];
 
@@ -71,6 +81,11 @@ export function loadConfig(env: Env = process.env): Config {
     problems.push("MAX_WINDOW_DAYS must be a positive integer");
   }
 
+  const healthPingUrl = env.HEALTHCHECK_PING_URL?.trim() || undefined;
+  if (healthPingUrl && !isHttpsUrl(healthPingUrl)) {
+    problems.push("HEALTHCHECK_PING_URL must be an https URL");
+  }
+
   if (problems.length > 0) {
     throw new ConfigError(`Invalid configuration: ${problems.join("; ")}`);
   }
@@ -81,7 +96,7 @@ export function loadConfig(env: Env = process.env): Config {
     clientRegistryPath,
     port,
     dataDir: env.DATA_DIR?.trim() || "/data",
-    healthPingUrl: env.HEALTHCHECK_PING_URL?.trim() || undefined,
+    healthPingUrl,
     syncMode: syncMode as Config["syncMode"],
     referenceZone,
     maxWindowDays,

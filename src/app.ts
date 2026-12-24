@@ -9,6 +9,8 @@ import { type Config, ConfigError } from "./config.js";
 import { createHttpServer } from "./http.js";
 import { errorName, type Log } from "./log.js";
 import { createMcpServer } from "./mcp/server.js";
+import { health } from "./ops/health.js";
+import { createPager } from "./ops/pager.js";
 import { createQuery, type Query } from "./query/query.js";
 import { createSync } from "./sync/sync.js";
 
@@ -26,6 +28,8 @@ export interface App {
 export interface AppOptions {
   log: Log;
   client?: CalDavClient;
+  /** Sends the healthchecks.io pings. */
+  pingFetch?: typeof fetch;
 }
 
 async function readRegistry(path: string): Promise<ClientRegistry> {
@@ -74,12 +78,19 @@ export async function startApp(
       appleId: config.appleId,
       appPassword: config.appPassword,
     }),
+    pingFetch = fetch,
   }: AppOptions,
 ): Promise<App> {
   const registry = await readRegistry(config.clientRegistryPath);
   const cache = openDataCache(config.dataDir);
   const mode = config.syncMode;
-  const sync = createSync({ client, cache, mode, log });
+  const pager = createPager({
+    url: config.healthPingUrl,
+    mode,
+    log,
+    fetch: pingFetch,
+  });
+  const sync = createSync({ client, cache, mode, log, onPass: pager.passed });
   const query = createQuery({
     cache,
     mode,
@@ -89,12 +100,14 @@ export async function startApp(
   const server = createHttpServer({
     registry,
     log,
+    health: () => health(sync.status(), mode, Date.now()),
     mcpServer: (c) => createMcpServer(c, { query, sync, mode, log }),
   });
 
   let closing = false;
   async function close(): Promise<void> {
     closing = true;
+    pager.stop();
     // server.close() waits for connections that are idle or half-sent.
     const grace = setTimeout(() => server.closeAllConnections(), GRACE_MS);
     const closed = new Promise<void>((done) => server.close(() => done()));

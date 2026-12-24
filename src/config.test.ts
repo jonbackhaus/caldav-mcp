@@ -54,6 +54,23 @@ describe("loadConfig", () => {
     }
   });
 
+  it.each([
+    "http://hc-ping.com/Synthetic-secret",
+    "hc-ping.com/Synthetic-secret",
+    "https://user:Synthetic-secret@hc-ping.com/x",
+    "https://",
+  ])("rejects HEALTHCHECK_PING_URL %s, quoting none of it", (url) => {
+    let error: unknown;
+    try {
+      loadConfig({ ...valid, HEALTHCHECK_PING_URL: url });
+    } catch (e) {
+      error = e;
+    }
+    expect(error).toBeInstanceOf(ConfigError);
+    expect((error as Error).message).toContain("HEALTHCHECK_PING_URL");
+    expect((error as Error).message).not.toContain("Synthetic-secret");
+  });
+
   it("rejects an invalid PORT", () => {
     expect(() => loadConfig({ ...valid, PORT: "nope" })).toThrow("PORT");
     expect(() => loadConfig({ ...valid, PORT: "99999" })).toThrow("PORT");

@@ -13,7 +13,7 @@ Startup exits non-zero naming any missing required variable (never its value).
 | `CLIENT_REGISTRY_PATH` | yes | |
 | `PORT` | no | `8080` |
 | `DATA_DIR` | no | `/data` |
-| `HEALTHCHECK_PING_URL` | no | |
+| `HEALTHCHECK_PING_URL` | no | none, so nobody is paged; an https healthchecks.io ping URL |
 | `SYNC_MODE` | no | `auto` (check every 5 minutes) or `manual` (check when queried) |
 | `REFERENCE_TIME_ZONE` | no | `America/New_York`; places all-day and floating events |
 | `MAX_WINDOW_DAYS` | no | `366`; the widest window `list_events` accepts |
@@ -33,6 +33,48 @@ op run --environment <ID> -- sh -c 'docker run --rm -p 8080:8080 \
 
 On a server, set `OP_SERVICE_ACCOUNT_TOKEN` to a service account that can only
 read this Environment. Never commit secrets.
+
+## Health and paging
+
+`GET /health` needs no token and only reports what the broker remembers; it
+never contacts iCloud:
+
+```json
+{"status":"ok","lastSuccessfulSyncAt":"2026-12-24T12:00:00.000Z","ageSeconds":42}
+```
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| `ok` | 200 | None of the below |
+| `starting` | 503 | The first check has not finished |
+| `stale` | 503 | Never synced and the last attempt failed; in `auto` mode, the last success is over 30 minutes old; in `manual` mode, the last check failed |
+| `auth_failed` | 503 | iCloud rejected the password |
+
+In `auto` mode one failed check doesn't turn `ok` into `stale`; only age does.
+In `manual` mode age alone never does. The image's `HEALTHCHECK` calls this
+route, so a container also shows as unhealthy for any 503.
+
+With `HEALTHCHECK_PING_URL` set, the broker pings
+[healthchecks.io](https://healthchecks.io), sending no calendar data:
+
+| Mode | Success ping | `/fail` ping |
+| --- | --- | --- |
+| `auto` | After each check in which every calendar succeeded | After each check that ends in `auth_failed` |
+| `manual` | Once after each start, and once after an `auth_failed`, when a login next works | As in `auto` |
+
+A ping that isn't delivered is logged as `ping failed` and tried again after a
+later check. An `auto` success that a later check has disproved is dropped.
+
+Set up the check by mode:
+
+- `auto`: period 5 minutes, grace 30 minutes.
+- `manual`: the longest period the service allows, because silence there only
+  means that nobody asked. A crashed broker or a dead host won't page, so watch
+  `/health` too if that matters. An undelivered `/fail` waits for the next check,
+  which is the next query.
+
+A new check never alerts until its first ping, so after deploying, confirm that
+it shows as up.
 
 ## MCP endpoint
 
