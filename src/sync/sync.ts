@@ -112,6 +112,7 @@ export function createSync({
   /** By calendar id: those whose last sync failed on its own. */
   const failing = new Map<string, Backoff>();
   let outcome: "starting" | "ok" | "error" = "starting";
+  let failureUnrecorded = false;
   let authFailed = false;
   let lastSuccessfulSyncAt: number | undefined;
   /** By calendar id. Kept in memory, so every start reconciles. */
@@ -285,6 +286,7 @@ export function createSync({
     const known = e instanceof CalDavError ? e : undefined;
     if (known?.fromHttp && known.status === 401) authFailed = true;
     outcome = "error";
+    failureUnrecorded = true; // until every calendar below shows it
     backoff = backoffAfter(e, (backoff?.failures ?? 0) + 1, now());
     if (authFailed) backoff.ms = HOUR;
 
@@ -298,6 +300,7 @@ export function createSync({
     for (const c of cache.calendars()) {
       if (c.kind === "calendar") cache.recordError(c.id, error);
     }
+    failureUnrecorded = false;
   }
 
   async function pass(passStart: number, result: PassResult): Promise<void> {
@@ -307,6 +310,7 @@ export function createSync({
       backoff = undefined;
       outcome = failed ? "error" : "ok";
       if (!failed) {
+        failureUnrecorded = false;
         lastSuccessfulSyncAt = now();
         result.succeeded = true;
       }
@@ -391,6 +395,12 @@ export function createSync({
       if (running) return running;
       return stopped || holdOff() > 0 ? Promise.resolve() : run();
     },
+
+    /**
+     * True if a failure could not be written to the cache, as on a full disk:
+     * the calendars' lastError then doesn't show it.
+     */
+    failureUnrecorded: () => failureUnrecorded,
 
     status(): SyncStatus {
       const latest = [...reconciled.values()];

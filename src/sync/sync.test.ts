@@ -717,6 +717,74 @@ async function expectWait(
   expect(server.client.listCalendars).toHaveBeenCalledTimes(before + 1);
 }
 
+describe("a failure the cache cannot record", () => {
+  /** Every write fails, as on a full disk, until repaired. */
+  function breakWrites() {
+    const writes = ["syncCalendars", "applySync", "markSynced", "recordError"];
+    const spies = writes.map((name) =>
+      vi.spyOn(cache, name as "markSynced").mockImplementation(() => {
+        throw new Error("disk full");
+      }),
+    );
+    return () => {
+      for (const spy of spies) spy.mockRestore();
+    };
+  }
+
+  it("is told until a pass succeeds", async () => {
+    const { sync } = await synced();
+    expect(sync.failureUnrecorded()).toBe(false);
+    const repair = breakWrites();
+    await sync.check();
+    expect(cached("a").lastError).toBeUndefined();
+    expect(sync.failureUnrecorded()).toBe(true);
+
+    repair();
+    await later(MINUTE);
+    await sync.check();
+    expect(sync.status().state).toBe("ok");
+    expect(sync.failureUnrecorded()).toBe(false);
+  });
+
+  it("is told until a later failure is recorded", async () => {
+    const { server, sync } = await synced();
+    const repair = breakWrites();
+    await sync.check();
+    repair();
+    server.client.listCalendars.mockRejectedValueOnce(offline());
+    await later(MINUTE);
+    await sync.check();
+    expect(cached("a").lastError).toBeDefined();
+    expect(cached("b").lastError).toBeDefined();
+    expect(sync.failureUnrecorded()).toBe(false);
+  });
+
+  it("is still told while the calendar it concerns is held back", async () => {
+    const { server, sync } = await synced();
+    server.put("a", "new");
+    server.client.syncChanges.mockRejectedValueOnce(httpError(503, HOUR));
+    vi.spyOn(cache, "recordError").mockImplementation(() => {
+      throw new Error("disk full");
+    });
+    await sync.check();
+    vi.mocked(cache.recordError).mockRestore();
+
+    // This pass skips "a" and syncs the rest.
+    await later(MINUTE);
+    await sync.check();
+    expect(cached("a").lastError).toBeUndefined();
+    expect(sync.failureUnrecorded()).toBe(true);
+  });
+
+  it("is not told of one that is recorded", async () => {
+    const { server, sync } = await synced();
+    server.client.listCalendars.mockRejectedValueOnce(offline());
+    await sync.check();
+    expect(sync.status().state).toBe("error");
+    expect(sync.failureUnrecorded()).toBe(false);
+  });
+});
+
 describe("a listing without a calendar", () => {
   it.each([
     ["nothing", []],

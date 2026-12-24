@@ -79,6 +79,7 @@ const query = (options: Partial<Parameters<typeof createQuery>[0]> = {}) =>
     referenceZone: "America/New_York",
     mode: "auto",
     now: () => NOW,
+    syncFailureUnrecorded: () => false,
     ...options,
   });
 
@@ -301,6 +302,37 @@ describe("freshness", () => {
     cache.recordError("/a/", "synthetic failure");
     expect((await freshness()).stale).toBe(true);
     expect((await freshness("manual")).stale).toBe(true);
+  });
+
+  it("is stale after a failure the cache doesn't show, in both modes", async () => {
+    calendars(listing("/a/"), listing("/s/", "Feed", "subscription"));
+    store("/a/", {});
+    for (const mode of ["auto", "manual"] as const) {
+      const failed = query({ mode, syncFailureUnrecorded: () => true });
+      expect((await failed.listEvents(OCTOBER, undefined)).stale).toBe(true);
+      expect(failed.listCalendars(undefined)).toMatchObject({
+        stale: true,
+        calendars: [
+          { id: "/a/", stale: true },
+          { id: "/s/", stale: false },
+        ],
+      });
+    }
+  });
+
+  it("goes by the failure known when the cache was read", async () => {
+    calendars(listing("/a/"));
+    store("/a/", { "/a/1.ics": at("one", "20261007T120000Z") });
+    let failed = true;
+    vi.mocked(expandIcs).mockImplementationOnce(() => {
+      failed = false; // a sync succeeds during the query
+      return { occurrences: [], unreadable: 0 };
+    });
+    const found = await query({
+      syncFailureUnrecorded: () => failed,
+    }).listEvents(OCTOBER, undefined);
+    expect(failed).toBe(false);
+    expect(found.stale).toBe(true);
   });
 
   it("warns of a never-synced calendar, and is stale", async () => {
