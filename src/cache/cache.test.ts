@@ -315,6 +315,15 @@ describe("resources", () => {
     ]);
     expect(cache.resources(["/a/", "/b/"])).toHaveLength(3);
   });
+
+  // node:sqlite on Node 22 ends a TEXT value at the first NUL when reading.
+  it("returns ics with a NUL character whole", () => {
+    const cache = seeded();
+    const ics =
+      "BEGIN:VCALENDAR\r\nSUMMARY:Caf\u00e9\0 \u{1F4C5}\r\nEND:VCALENDAR\r\n";
+    cache.applySync("/a/", batch({ upserts: [{ ...res("nul"), ics }] }));
+    expect(reopened(cache).resources(["/a/"])[0]?.ics).toBe(ics);
+  });
 });
 
 describe("the database file", () => {

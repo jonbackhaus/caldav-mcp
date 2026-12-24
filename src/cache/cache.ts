@@ -237,7 +237,9 @@ export function openCache(path: string) {
     resources(calendarIds: readonly string[]): CachedResource[] {
       return db
         .prepare(
-          `SELECT * FROM resources
+          // As a BLOB: Node 22 ends TEXT at the first NUL when reading.
+          `SELECT calendar_id, href, etag, CAST(ics AS BLOB) AS ics, uid
+           FROM resources
            WHERE calendar_id IN (SELECT value FROM json_each(?))
            ORDER BY calendar_id, href`,
         )
@@ -246,7 +248,7 @@ export function openCache(path: string) {
           calendarId: row.calendar_id as string,
           href: row.href as string,
           etag: row.etag as string,
-          ics: row.ics as string,
+          ics: Buffer.from(row.ics as Uint8Array).toString(),
           uid: (row.uid as string | null) ?? undefined,
         }));
     },
