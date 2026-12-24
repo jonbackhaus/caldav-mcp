@@ -1,7 +1,9 @@
+import { execFile } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -11,6 +13,7 @@ import { type AddressInfo, connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -407,10 +410,43 @@ describe("/health and paging", () => {
     expect(Number.isInteger(body.ageSeconds)).toBe(true);
   });
 
-  it.each(["POST", "HEAD", "DELETE"])("answers 405 to %s", async (method) => {
+  it.each(["POST", "PUT", "DELETE"])("answers 405 to %s", async (method) => {
     const res = await get(await start(), "/health", { method });
     expect(res.status).toBe(405);
-    expect(res.headers.get("allow")).toBe("GET");
+    expect(res.headers.get("allow")).toBe("GET, HEAD");
+  });
+
+  it("answers HEAD as GET, without a body", async () => {
+    const held = heldICloud();
+    const app = await start({}, held.client);
+    const check = async (code: number) => {
+      const res = await get(app, "/health", { method: "HEAD" });
+      expect(res.status).toBe(code);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(res.headers.get("content-type")).toBe("application/json");
+      expect(await res.text()).toBe("");
+    };
+    await check(503);
+    held.release();
+    await vi.waitFor(() => check(200));
+  });
+
+  it.each([
+    ["as it is", (port: number) => `${port}`],
+    ["with blanks around it", (port: number) => ` ${port}\t`],
+  ])("passes the image's HEALTHCHECK with PORT %s", async (_, env) => {
+    const app = await start();
+    await vi.waitFor(async () => expect((await get(app)).status).toBe(200));
+    const dockerfile = readFileSync(
+      new URL("../Dockerfile", import.meta.url),
+      "utf8",
+    );
+    const [, command] = /^\s*CMD (\["node", "-e".*\])$/m.exec(dockerfile) ?? [];
+    const [, ...args] = JSON.parse(command as string) as string[];
+    // Rejects on a non-zero exit.
+    await promisify(execFile)(process.execPath, args, {
+      env: { PORT: env(app.port) },
+    });
   });
 
   it("answers 503 while starting, and asks iCloud nothing", async () => {

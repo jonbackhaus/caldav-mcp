@@ -399,6 +399,90 @@ describe("delivery", () => {
   });
 });
 
+describe("an owed /fail", () => {
+  const SLOW = 5 * MINUTE;
+
+  /** Ends with three failed attempts at /fail and nothing else to come. */
+  async function owing(mode: "auto" | "manual") {
+    const all = setup(mode);
+    all.hc.answer = down;
+    all.icloud.listCalendars.mockRejectedValueOnce(httpError(401));
+    await all.pass();
+    await later(10 * SECOND);
+    expect(all.hc.urls()).toEqual([URL_FAIL, URL_FAIL, URL_FAIL]);
+    all.hc.sent.length = 0;
+    return all;
+  }
+
+  it.each(["auto", "manual"] as const)(
+    "is tried again every 5 minutes without a pass, in %s mode",
+    async (mode) => {
+      const { hc } = await owing(mode);
+      await later(SLOW - 1);
+      expect(hc.sent).toEqual([]);
+      await later(1);
+      expect(hc.urls()).toEqual([URL_FAIL]);
+      await later(10 * SECOND);
+      expect(hc.sent).toHaveLength(3);
+      hc.sent.length = 0;
+      hc.answer = reply("OK");
+      await later(SLOW);
+      expect(hc.urls()).toEqual([URL_FAIL]);
+      await later(HOUR);
+      expect(hc.sent).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it("keeps one timer however many passes there are", async () => {
+    const { icloud, hc, pass } = await owing("manual");
+    icloud.listCalendars.mockRejectedValue(httpError(401));
+    await pass();
+    await pass();
+    await later(10 * SECOND);
+    expect(vi.getTimerCount()).toBe(1);
+    hc.sent.length = 0;
+    await later(SLOW + 10 * SECOND);
+    // One round, not one for every pass.
+    expect(hc.sent).toHaveLength(3);
+  });
+
+  it("is dropped by a success, whose timer goes too", async () => {
+    const { hc, pass } = await owing("manual");
+    hc.answer = reply("OK");
+    await pass(2 * HOUR - 10 * SECOND);
+    hc.sent.length = 0;
+    await later(HOUR);
+    expect(hc.sent).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("is not tried once stop() has been called", async () => {
+    const { hc } = await owing("manual");
+    pager.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    await later(HOUR);
+    expect(hc.sent).toEqual([]);
+  });
+
+  it("is never delivered twice at once", async () => {
+    const { hc } = await owing("manual");
+    hc.answer = hang;
+    await later(SLOW);
+    pager.passed({ succeeded: false, loggedIn: false, authFailed: true });
+    await later(SECOND);
+    expect(hc.sent).toHaveLength(1);
+  });
+
+  it("leaves no timer for an undelivered success", async () => {
+    const { hc, pass } = setup("manual");
+    hc.answer = down;
+    await pass();
+    await later(10 * SECOND);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
 describe("no URL", () => {
   it("says once that paging is off, and sends nothing", async () => {
     const send = vi.fn<typeof fetch>();

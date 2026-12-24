@@ -243,12 +243,16 @@ export function createSync({
     try {
       home ??= await live(client.discover());
       calendars = await live(client.listCalendars(home));
+      authFailed = false; // the login worked
+      result.loggedIn = true;
+      // It would empty the cache, and count as success with nothing to serve.
+      if (!calendars.some((c) => c.kind === "calendar")) {
+        throw new CalDavError("CalDAV listing holds no calendar", 207);
+      }
     } catch (e) {
       home = undefined;
       throw e;
     }
-    authFailed = false; // the login worked
-    result.loggedIn = true;
     cache.syncCalendars(calendars);
     const present = new Set(calendars.map((c) => c.id));
     for (const kept of [reconciled, failing]) {

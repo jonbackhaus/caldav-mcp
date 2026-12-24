@@ -58,8 +58,21 @@ describe("health", () => {
     });
   });
 
-  it("gives no negative age when the clock was set back", () => {
-    const found = health(status("ok", -LIMIT), "auto", NOW);
-    expect(found.body).toMatchObject({ status: "ok", ageSeconds: 0 });
-  });
+  it.each([
+    [MINUTE, "ok", "ok"],
+    [MINUTE + 1, "stale", "ok"],
+    [24 * 60 * MINUTE, "stale", "ok"],
+  ])(
+    "with a success %s ms ahead: auto %s, manual %s",
+    (ahead, auto, manual) => {
+      for (const [mode, want] of [
+        ["auto", auto],
+        ["manual", manual],
+      ] as const) {
+        const found = health(status("ok", -ahead), mode, NOW);
+        expect(found.body).toMatchObject({ status: want, ageSeconds: 0 });
+        expect(found.code).toBe(want === "ok" ? 200 : 503);
+      }
+    },
+  );
 });

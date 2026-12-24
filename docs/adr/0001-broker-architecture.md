@@ -229,7 +229,9 @@ own zone.
 - **Backoff:** on 429 or 5xx, honor `Retry-After`; otherwise back off
   exponentially up to 30 minutes. Never check more than once a minute. A
   calendar that fails on its own backs off alone while the others keep syncing;
-  a 429, a 401 or a failed home listing holds back every calendar.
+  a 429, a 401 or a failed home listing holds back every calendar. A listing
+  that names no calendar at all also fails the check, and the cache is kept and
+  marked with the error instead of emptied (2026-12-24).
 - If iCloud is unreachable, reads keep serving the cache, with `stale: true`.
 - Auth failure (revoked app-specific password, 401) is its own state. Retrying
   won't fix it, so it goes straight to `/health` as `auth_failed` and is

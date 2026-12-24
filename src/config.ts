@@ -60,8 +60,9 @@ export function loadConfig(env: Env = process.env): Config {
   let port = 8080;
   const rawPort = env.PORT?.trim();
   if (rawPort) {
-    port = Number(rawPort);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    // Number() also takes forms that the image's HEALTHCHECK cannot use.
+    port = /^\d+$/.test(rawPort) ? Number(rawPort) : 0;
+    if (port < 1 || port > 65535) {
       problems.push("PORT must be an integer between 1 and 65535");
     }
   }
@@ -81,8 +82,11 @@ export function loadConfig(env: Env = process.env): Config {
     problems.push("MAX_WINDOW_DAYS must be a positive integer");
   }
 
-  const healthPingUrl = env.HEALTHCHECK_PING_URL?.trim() || undefined;
-  if (healthPingUrl && !isHttpsUrl(healthPingUrl)) {
+  const healthPingUrl = env.HEALTHCHECK_PING_URL?.trim();
+  if (healthPingUrl === "") {
+    // A failed secret read must not quietly turn paging off.
+    problems.push("HEALTHCHECK_PING_URL is set but empty");
+  } else if (healthPingUrl !== undefined && !isHttpsUrl(healthPingUrl)) {
     problems.push("HEALTHCHECK_PING_URL must be an https URL");
   }
 

@@ -22,10 +22,18 @@ import net from "node:net";
 net.Socket.prototype.connect = () => {
   throw new Error("network blocked in tests");
 };
-globalThis.fetch = () =>
-  new Promise((_, reject) =>
+globalThis.fetch = (input) => {
+  // Records the call and answers itself: iCloud with a 401, all else with OK.
+  if (process.env.TEST_RECORD_FETCH) {
+    const url = String(input?.url ?? input);
+    process.stdout.write("fetch " + url + "\\n");
+    const icloud = new URL(url).hostname.endsWith("icloud.com");
+    return Promise.resolve(new Response("OK", { status: icloud ? 401 : 200 }));
+  }
+  return new Promise((_, reject) =>
     setTimeout(() => reject(new TypeError("blocked")), 50),
   );
+};
 if (process.env.TEST_ANY_PORT) {
   const listen = net.Server.prototype.listen;
   net.Server.prototype.listen = function (_, ...rest) {
@@ -128,6 +136,16 @@ describe("main", { timeout: 30_000 }, () => {
     expect(await main.exited).toEqual({ code: 1, signal: null });
     expect(main.output.err).toContain("EADDRINUSE");
     other.close();
+  });
+
+  it("sends the pings with the real fetch", async () => {
+    const url = "https://hc.invalid/synthetic-ping";
+    const main = run({
+      TEST_ANY_PORT: "1",
+      TEST_RECORD_FETCH: "1",
+      HEALTHCHECK_PING_URL: url,
+    });
+    await main.logged(`fetch ${url}/fail\n`);
   });
 
   it.each(["SIGTERM", "SIGINT"] as const)("exits cleanly on %s", async (s) => {

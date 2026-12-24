@@ -129,8 +129,9 @@ export function createHttpServer({
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const [path] = (req.url ?? "").split("?");
     if (path === "/health") {
-      if (req.method !== "GET") refuse(res, 405, { allow: "GET" });
-      else reportHealth(res);
+      // Node sends no body in answer to HEAD.
+      if (req.method === "GET" || req.method === "HEAD") reportHealth(res);
+      else refuse(res, 405, { allow: "GET, HEAD" });
     } else if (path !== "/mcp") refuse(res, 404);
     else if (req.method !== "POST") refuse(res, 405, { allow: "POST" });
     else await mcp(req, res);

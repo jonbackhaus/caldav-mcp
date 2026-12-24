@@ -2,6 +2,9 @@
 import { STALE_AFTER_MS } from "../query/query.js";
 import type { SyncStatus } from "../sync/sync.js";
 
+/** How far ahead of the clock a success may lie before it can't be trusted. */
+const MAX_AHEAD_MS = 60_000;
+
 export interface Health {
   code: 200 | 503;
   /** Served without a token: nothing about calendars may be added. */
@@ -23,8 +26,11 @@ export function health(
   const decide = (): Health["body"]["status"] => {
     if (state === "auth_failed") return "auth_failed";
     if (age === undefined) return state === "starting" ? "starting" : "stale";
+    // A success far ahead means the clock was set back: its age is unknown.
+    const ahead = (last as number) - now > MAX_AHEAD_MS;
     // In manual mode age only says that nobody asked.
-    const stale = mode === "auto" ? age > STALE_AFTER_MS : state === "error";
+    const stale =
+      mode === "auto" ? age > STALE_AFTER_MS || ahead : state === "error";
     return stale ? "stale" : "ok";
   };
 
