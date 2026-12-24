@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 
 export type Scope = "calendar:read" | "calendar:write";
 const SCOPES: readonly string[] = ["calendar:read", "calendar:write"];
+const KEYS: readonly string[] = ["id", "tokenHash", "scopes", "calendars"];
 
 export interface Client {
   readonly id: string;
@@ -38,6 +39,9 @@ export function parseClientRegistry(input: unknown): ClientRegistry {
     if (typeof raw !== "object" || raw === null)
       throw new Error(`${where}: not an object`);
     const r = raw as Record<string, unknown>;
+    // A misspelled "calendars" would otherwise allow every calendar.
+    if (!Object.keys(r).every((k) => KEYS.includes(k)))
+      throw new Error(`${where}: unknown key`);
     if (typeof r.id !== "string" || r.id === "")
       throw new Error(`${where}: invalid id`);
     if (seen.has(r.id)) throw new Error(`${where}: duplicate id`);

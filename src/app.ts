@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { type ClientRegistry, loadClientRegistry } from "./auth.js";
-import { openCache } from "./cache/cache.js";
+import { type Cache, openCache } from "./cache/cache.js";
 import { type CalDavClient, createCalDavClient } from "./caldav/client.js";
 import { type Config, ConfigError } from "./config.js";
 import { createHttpServer } from "./http.js";
@@ -15,6 +15,8 @@ import { createSync } from "./sync/sync.js";
 const DAY = 86_400_000;
 /** Short of the 10 s that `docker stop` allows. */
 const SHUTDOWN_MS = 8000;
+/** What requests in progress get before close() cuts every connection. */
+const GRACE_MS = 1000;
 
 export interface App {
   port: number;
@@ -33,6 +35,17 @@ async function readRegistry(path: string): Promise<ClientRegistry> {
     // The registry's own messages quote nothing of the file.
     const why = (e as NodeJS.ErrnoException).code ?? (e as Error).message;
     throw new ConfigError(`CLIENT_REGISTRY_PATH: cannot load: ${why}`);
+  }
+}
+
+function openDataCache(dataDir: string): Cache {
+  try {
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    return openCache(join(dataDir, "cache.db"));
+  } catch (e) {
+    // The code only: the message can hold the path.
+    const why = (e as NodeJS.ErrnoException).code ?? errorName(e);
+    throw new ConfigError(`DATA_DIR: cannot open the cache: ${why}`);
   }
 }
 
@@ -64,8 +77,7 @@ export async function startApp(
   }: AppOptions,
 ): Promise<App> {
   const registry = await readRegistry(config.clientRegistryPath);
-  mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
-  const cache = openCache(join(config.dataDir, "cache.db"));
+  const cache = openDataCache(config.dataDir);
   const mode = config.syncMode;
   const sync = createSync({ client, cache, mode, log });
   const query = createQuery({
@@ -83,17 +95,16 @@ export async function startApp(
   let closing = false;
   async function close(): Promise<void> {
     closing = true;
+    // server.close() waits for connections that are idle or half-sent.
+    const grace = setTimeout(() => server.closeAllConnections(), GRACE_MS);
     const closed = new Promise<void>((done) => server.close(() => done()));
     await sync.stop();
     await closed;
+    clearTimeout(grace);
     cache.close();
   }
 
-  // Once for a cache kept from before, and once for what the first check got.
-  if (cache.calendars().length) void warmUp(query, log);
-  sync.start();
-  void sync.check().then(() => (closing ? undefined : warmUp(query, log)));
-
+  // Before the first sync: a port conflict must send iCloud nothing.
   try {
     await new Promise<void>((done, fail) => {
       server.once("error", fail);
@@ -103,10 +114,15 @@ export async function startApp(
       });
     });
   } catch (e) {
-    // Not awaited: a hung iCloud request must not delay the failing exit.
-    void close();
+    await close();
     throw e;
   }
+
+  // Once for a cache kept from before, and once for what the first check got.
+  if (cache.calendars().length) void warmUp(query, log);
+  sync.start();
+  void sync.check().then(() => (closing ? undefined : warmUp(query, log)));
+
   const { port } = server.address() as AddressInfo;
   log({ msg: "listening", port });
   return { port, close };

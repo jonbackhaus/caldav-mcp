@@ -1,14 +1,16 @@
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,14 +20,37 @@ import type { CalDavClient } from "./caldav/client.js";
 import { type Config, ConfigError } from "./config.js";
 import type { LogEntry } from "./log.js";
 
+/** The windows queried, to see the warm-ups, which answer nobody. */
+const queried = vi.hoisted(() => [] as unknown[]);
+vi.mock("./query/query.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./query/query.js")>();
+  const createQuery: typeof real.createQuery = (options) => {
+    const query = real.createQuery(options);
+    return {
+      ...query,
+      listEvents: (request, allowed) => {
+        queried.push(request);
+        return query.listEvents(request, allowed);
+      },
+    };
+  };
+  return { ...real, createQuery };
+});
+
 let dir: string;
 let logs: LogEntry[];
 let apps: App[];
+let sockets: Socket[];
+/** Lets through whatever a test left held, so that close() can finish. */
+let releases: (() => void)[];
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "app-test-"));
   logs = [];
   apps = [];
+  sockets = [];
+  releases = [];
+  queried.length = 0;
   registry([
     {
       id: "bot",
@@ -36,9 +61,12 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  for (const socket of sockets) socket.destroy();
+  for (const release of releases) release();
   await Promise.all(apps.map((a) => a.close()));
   rmSync(dir, { recursive: true, force: true });
-  vi.useRealTimers();
 });
 
 const registry = (content: unknown) =>
@@ -71,7 +99,7 @@ const ICS = [
 ].join("\r\n");
 
 /** One calendar with one event; never touches the network. */
-function fakeICloud(): CalDavClient {
+function fakeICloud(ics = ICS): CalDavClient {
   const ref = { href: "/a/1.ics", etag: "1" };
   return {
     discover: async () => "https://caldav.icloud.com/home/",
@@ -96,22 +124,51 @@ function fakeICloud(): CalDavClient {
     }),
     listEtags: async () => [ref],
     fetchResources: async (_, hrefs) => ({
-      resources: hrefs.map(() => ({ ...ref, ics: ICS })),
+      resources: hrefs.map(() => ({ ...ref, ics })),
       missing: [],
     }),
   };
 }
 
-async function start(overrides: Partial<Config> = {}): Promise<App> {
+/** A fake whose first request is answered only when released. */
+function heldICloud() {
+  const client = fakeICloud();
+  const held = new Promise<void>((release) => releases.push(release));
+  const discover = client.discover;
+  client.discover = async () => {
+    await held;
+    return discover();
+  };
+  const release = () => {
+    for (const r of releases) r();
+  };
+  return { client, release };
+}
+
+async function start(
+  overrides: Partial<Config> = {},
+  client: CalDavClient = fakeICloud(),
+): Promise<App> {
   const app = await startApp(config(overrides), {
-    client: fakeICloud(),
+    client,
     log: (e) => void logs.push(e),
   });
   apps.push(app);
   return app;
 }
 
-async function listEvents(app: App) {
+/** Closes an app now, so that afterEach does not close it again. */
+async function stop(app: App): Promise<void> {
+  apps = apps.filter((a) => a !== app);
+  await app.close();
+}
+
+const OCTOBER = {
+  start: "2026-10-01T00:00:00Z",
+  end: "2026-11-01T00:00:00Z",
+};
+
+async function callListEvents(app: App, window = OCTOBER) {
   const client = new Client({ name: "test", version: "0" });
   const transport = new StreamableHTTPClientTransport(
     new URL(`http://127.0.0.1:${app.port}/mcp`),
@@ -120,13 +177,32 @@ async function listEvents(app: App) {
   await client.connect(transport);
   const result = await client.callTool({
     name: "list_events",
-    arguments: {
-      start: "2026-10-01T00:00:00Z",
-      end: "2026-11-01T00:00:00Z",
-    },
+    arguments: window,
   });
   await client.close();
-  return result.structuredContent as { events: unknown[] };
+  return result;
+}
+
+async function listEvents(app: App, window = OCTOBER) {
+  const result = await callListEvents(app, window);
+  return result.structuredContent as { events: unknown[]; stale: boolean };
+}
+
+async function takenPort() {
+  const other = createServer();
+  await new Promise<void>((r) => other.listen(0, r));
+  const { port } = other.address() as AddressInfo;
+  return { port, free: () => void other.close() };
+}
+
+/** A connection the server has accepted, that has sent `text`. */
+async function open(port: number, text = ""): Promise<Socket> {
+  const socket = connect(port, "127.0.0.1");
+  sockets.push(socket);
+  socket.on("error", () => {});
+  await new Promise<void>((r) => socket.once("connect", r));
+  if (text) socket.write(text);
+  return socket;
 }
 
 describe("startApp", () => {
@@ -164,21 +240,145 @@ describe("startApp", () => {
     );
   });
 
-  it("fails if the port is taken", async () => {
-    const other = createServer();
-    await new Promise<void>((r) => other.listen(0, r));
-    const { port } = other.address() as AddressInfo;
-    await expect(start({ port })).rejects.toMatchObject({
+  it("fails if the port is taken, having sent iCloud nothing", async () => {
+    const other = await takenPort();
+    const client = fakeICloud();
+    const discover = vi.spyOn(client, "discover");
+    const closed = vi.spyOn(DatabaseSync.prototype, "close");
+    await expect(start({ port: other.port }, client)).rejects.toMatchObject({
       code: "EADDRINUSE",
     });
-    other.close();
+    expect(discover).not.toHaveBeenCalled();
+    expect(closed).toHaveBeenCalledOnce();
+    other.free();
   });
 
-  it("stops listening when closed", async () => {
+  it.each(["a file", "a corrupt cache"])(
+    "names DATA_DIR, and no path, if it is %s",
+    async (what) => {
+      const dataDir = join(dir, "Synthetic-secret");
+      if (what === "a file") writeFileSync(dataDir, "");
+      else {
+        mkdirSync(dataDir);
+        writeFileSync(join(dataDir, "cache.db"), "not a database ".repeat(99));
+      }
+      const error = await start({ dataDir }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ConfigError);
+      expect((error as Error).message).toMatch(
+        /^DATA_DIR: cannot open the cache: [A-Z_]+$/,
+      );
+    },
+  );
+
+  it("stops listening and closes the cache when closed", async () => {
     const app = await start();
-    apps = [];
-    await app.close();
+    const closed = vi.spyOn(DatabaseSync.prototype, "close");
+    await stop(app);
+    expect(closed).toHaveBeenCalledOnce();
     await expect(fetch(`http://127.0.0.1:${app.port}/mcp`)).rejects.toThrow();
+  });
+
+  it.each([
+    ["an idle", ""],
+    ["a half-sent", "POST /mcp HTTP/1.1\r\nHost: x\r\n"],
+  ])("does not wait for %s connection to close", async (_, text) => {
+    const app = await start();
+    await open(app.port, text);
+    // Accepted in order, so once this is answered the first one is too.
+    const second = await open(app.port, "GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+    await new Promise((r) => second.once("data", r));
+    const began = performance.now();
+    await stop(app);
+    expect(performance.now() - began).toBeLessThan(3000);
+  });
+});
+
+describe("startApp wiring", () => {
+  const HOUR = 3_600_000;
+  const fakeClock = () =>
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+
+  it("keeps checking in auto mode, until closed", async () => {
+    fakeClock();
+    const client = fakeICloud();
+    const checks = vi.spyOn(client, "listCalendars");
+    const app = await start({}, client);
+    await vi.advanceTimersByTimeAsync(HOUR / 6);
+    const before = checks.mock.calls.length;
+    expect(before).toBeGreaterThan(1);
+    await stop(app);
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(checks).toHaveBeenCalledTimes(before);
+  });
+
+  it("does not check on a schedule in manual mode", async () => {
+    fakeClock();
+    const client = fakeICloud();
+    const checks = vi.spyOn(client, "listCalendars");
+    await start({ syncMode: "manual" }, client);
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(checks).toHaveBeenCalledOnce();
+  });
+
+  it("checks before a query in manual mode, where age is not staleness", async () => {
+    fakeClock();
+    const client = fakeICloud();
+    const list = client.listCalendars;
+    // Each check ends an hour after the moment its answer covers.
+    client.listCalendars = vi.fn(async (home: string) => {
+      vi.setSystemTime(Date.now() + HOUR);
+      return list(home);
+    });
+    const app = await start({ syncMode: "manual" }, client);
+    await vi.advanceTimersByTimeAsync(HOUR / 30);
+    const found = await listEvents(app);
+    expect(client.listCalendars).toHaveBeenCalledTimes(2);
+    expect(found).toMatchObject({ stale: false });
+    expect(found.events).toHaveLength(1);
+  });
+
+  it("limits the window to maxWindowDays", async () => {
+    const result = await callListEvents(await start({ maxWindowDays: 2 }));
+    expect(result).toMatchObject({
+      isError: true,
+      content: [{ text: "time window longer than 2 days" }],
+    });
+  });
+
+  it("places all-day events in referenceZone", async () => {
+    const allDay = ICS.replace("T120000Z", "").replace(
+      "DTSTART:",
+      "DTSTART;VALUE=DATE:",
+    );
+    const app = await start(
+      { referenceZone: "Pacific/Kiritimati" },
+      fakeICloud(allDay),
+    );
+    // 7 October there ends at 10:00 UTC; in New York it starts at 04:00.
+    const window = {
+      start: "2026-10-07T00:00:00Z",
+      end: "2026-10-07T01:00:00Z",
+    };
+    await vi.waitFor(async () =>
+      expect((await listEvents(app, window)).events).toHaveLength(1),
+    );
+  });
+
+  it("warms up once the first check has filled an empty cache", async () => {
+    const held = heldICloud();
+    await start({}, held.client);
+    expect(queried).toHaveLength(0);
+    held.release();
+    await vi.waitFor(() => expect(queried).toHaveLength(1));
+  });
+
+  it("warms up a kept cache without waiting for iCloud", async () => {
+    const first = await start();
+    await vi.waitFor(() => expect(queried).toHaveLength(1));
+    await stop(first);
+    queried.length = 0;
+    await start({}, heldICloud().client);
+    expect(queried).toHaveLength(1);
   });
 });
 

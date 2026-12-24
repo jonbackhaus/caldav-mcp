@@ -52,6 +52,11 @@ const HOME = {
     ["UID:tie", "RECURRENCE-ID:20261003T120000Z", "DTSTART:20261012T120000Z"],
   ),
   "bad.ics": at("bad", "garbage", "SUMMARY:Synthetic-secret"),
+  "days.ics": ics([
+    "UID:days",
+    "DTSTART;VALUE=DATE:20261020",
+    "RRULE:FREQ=DAILY;COUNT=3",
+  ]),
 };
 const WORK = { "work.ics": at("work-event", "20261007T120000Z") };
 
@@ -256,6 +261,23 @@ describe("HTTP", () => {
     expect((await post("x".repeat(MAX_BODY_BYTES + 1))).status).toBe(413);
     const client = await connect();
     expect((await client.listTools()).tools).toHaveLength(3);
+  });
+
+  it("refuses a batch before any MCP server is made", async () => {
+    server?.close();
+    const mcpServer = vi.fn<HttpOptions["mcpServer"]>();
+    await serve(mcpServer);
+    const one = { jsonrpc: "2.0", id: 1, method: "tools/list" };
+    for (const batch of [[one, { ...one, id: 2 }], [one], []]) {
+      const res = await post(JSON.stringify(batch));
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        jsonrpc: "2.0",
+        error: { code: -32600, message: "Invalid Request" },
+        id: null,
+      });
+    }
+    expect(mcpServer).not.toHaveBeenCalled();
   });
 
   it("survives a handler that throws", async () => {
@@ -524,6 +546,62 @@ describe("get_event", () => {
       recurrenceId: "2026-10-08T15:00:00.000Z",
     });
     expect((await get("moved", "2026-10-08T15:00:00Z")).data.event).toBeNull();
+  });
+
+  it.each([
+    "2026-10-08T15:00:00Z",
+    "2026-10-08T11:00:00-04:00",
+    "2026-10-08T20:30:00.000+05:30",
+  ])("compares a recurrenceId by its instant: %s", async (recurrenceId) => {
+    const found = await get("moved", "2026-10-10T09:00:00Z", recurrenceId);
+    expect(found.data.event).toMatchObject({
+      recurrenceId: "2026-10-08T15:00:00.000Z",
+    });
+  });
+
+  it("does not match another or a null recurrenceId", async () => {
+    for (const recurrenceId of ["2026-10-08T15:00:01Z", "2026-10-08", null]) {
+      const found = await get("moved", "2026-10-10T09:00:00Z", recurrenceId);
+      expect(found.data.event).toBeNull();
+    }
+  });
+
+  it.each(["garbage", "", "2026-10-08T15:00:00", "2026-02-30"])(
+    "rejects the recurrenceId %j",
+    async (recurrenceId) => {
+      const found = await get("moved", "2026-10-10T09:00:00Z", recurrenceId);
+      expect(found.isError).toBe(true);
+      expect(found.text).toContain("recurrenceId must be");
+    },
+  );
+
+  it("matches an all-day series' recurrenceId by its date", async () => {
+    const found = await get("days", "2026-10-21", "2026-10-21");
+    expect(found.data.event).toMatchObject({ recurrenceId: "2026-10-21" });
+    for (const other of ["2026-10-22", "2026-10-21T00:00:00Z", null]) {
+      expect((await get("days", "2026-10-21", other)).data.event).toBeNull();
+    }
+  });
+
+  it("does not advise a recurrenceId that was already given", async () => {
+    const twin = at("twin", "20261015T120000Z");
+    cache.applySync("/home/", {
+      upserts: ["a", "b"].map((name) => ({
+        href: `/home/twin-${name}.ics`,
+        etag: "1",
+        ics: twin,
+      })),
+      deletes: [],
+      syncToken: undefined,
+      ctag: undefined,
+      syncedAt: NOW,
+      full: false,
+    });
+    const found = await get("twin", "2026-10-15T12:00:00Z", null);
+    expect(found.isError).toBe(true);
+    expect(found.text).toBe(
+      "more than one event matches, even with this recurrenceId; get_event cannot tell them apart, use what list_events returned",
+    );
   });
 
   it("answers null with a warning for an unreadable event", async () => {

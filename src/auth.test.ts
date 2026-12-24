@@ -143,3 +143,18 @@ describe("calendar allowlist", () => {
     ]);
   });
 });
+
+describe("parseClientRegistry unknown keys", () => {
+  const valid = {
+    id: "bot",
+    tokenHash: hashToken("synthetic-token"),
+    scopes: ["calendar:read"],
+  };
+
+  it("rejects a misspelled key, quoting neither it nor its value", () => {
+    const entry = { ...valid, calendar: ["Synthetic-secret"] };
+    expect(() => parseClientRegistry([valid, entry])).toThrow(
+      new Error("clients[1]: unknown key"),
+    );
+  });
+});

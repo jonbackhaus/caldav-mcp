@@ -48,7 +48,9 @@ export const getEventInput = z.strictObject({
       "The occurrence's start exactly as list_events returned it: a date-time with offset, or YYYY-MM-DD for an all-day event.",
     ),
   recurrenceId: z
-    .string()
+    .union([dateTime, z.iso.date()], {
+      error: `recurrenceId ${DATE_TIME}, or YYYY-MM-DD for an all-day series, or null`,
+    })
     .nullable()
     .optional()
     .describe(

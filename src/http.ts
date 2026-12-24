@@ -85,6 +85,20 @@ export function createHttpServer({
       );
       return;
     }
+    // MCP has no batching, and one batch of calls can exhaust the heap.
+    if (Array.isArray(body)) {
+      refuse(
+        res,
+        400,
+        {},
+        {
+          jsonrpc: "2.0",
+          error: { code: -32600, message: "Invalid Request" },
+          id: null,
+        },
+      );
+      return;
+    }
     const server = mcpServer(auth.client);
     // Without a sessionIdGenerator the transport is stateless.
     const transport = new StreamableHTTPServerTransport({

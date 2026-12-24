@@ -37,6 +37,13 @@ function windowAround(start: string, allDay: boolean) {
   return { start: new Date(at - before), end: new Date(at + after) };
 }
 
+/** Date-times are the same at the same instant; dates and null only if equal. */
+function sameRecurrenceId(a: string | null, b: string | null): boolean {
+  return a?.includes("T") && b?.includes("T")
+    ? Date.parse(a) === Date.parse(b)
+    : a === b;
+}
+
 export async function getEvent(
   query: Pick<Query, "listEvents">,
   { calendarId, uid, start, recurrenceId }: GetEventRequest,
@@ -54,11 +61,14 @@ export async function getEvent(
       (allDay
         ? e.start === start
         : Date.parse(e.start) === Date.parse(start)) &&
-      (recurrenceId === undefined || e.recurrenceId === recurrenceId),
+      (recurrenceId === undefined ||
+        sameRecurrenceId(e.recurrenceId, recurrenceId)),
   );
   if (another) {
     throw new QueryError(
-      "more than one event matches; pass the recurrenceId of the one you mean",
+      recurrenceId === undefined
+        ? "more than one event matches; pass the recurrenceId of the one you mean"
+        : "more than one event matches, even with this recurrenceId; get_event cannot tell them apart, use what list_events returned",
     );
   }
   return { event: event ?? null, ...rest };
