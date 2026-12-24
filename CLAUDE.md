@@ -103,6 +103,11 @@ invariants:
 - **iCloud CalDAV:** never use `calendar-query` to find out what exists, or
   `<C:expand>`; both silently drop events. List with `PROPFIND` or
   `sync-collection`, then `calendar-multiget` (ADR-0001 D7, D8).
+- **Recurrence:** `ical.js` only parses; never use its iterator or
+  `ICAL.Event` expansion (ADR-0001 D7). Take expected values in recurrence tests
+  from RFC 5545 or python-dateutil, not from ical.js.
+- **Node 22 is the deploy target and what CI runs.** `node:sqlite` behaves
+  differently on newer versions (Node 22 cuts TEXT at a NUL when reading).
 - **Live runs:** `op run --environment <ID> -- node spike/<step>.ts` (ID from
   `op environment list`). Every iCloud request goes through the read-only guard.
 - **Tests never hit iCloud.** Unit tests use synthetic fixtures; live checks
