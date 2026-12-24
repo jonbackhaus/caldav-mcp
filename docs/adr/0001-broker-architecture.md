@@ -149,12 +149,13 @@ interface BrokerEvent {
   occurrence that `list_events` returned. It answers `event` (or `null`) with
   `asOf`, `stale` and `warnings`, so "gone" can be told from "unreadable", and
   never picks one of several matches.
-- Every response carries `warnings`, each with `calendarId` and `calendarName`:
-  `unreadable_events` with a `count`, or `not_synced` for a calendar that was
-  never synced.
+- Every response carries `warnings`: `unreadable_events` with a `count`, or
+  `not_synced` for a calendar that was never synced, each with `calendarId` and
+  `calendarName`; or `missing_calendar`, as follows.
 - **An allowlisted calendar that isn't in the cache is warned about** (decided
-  2026-12-24): it was deleted, recreated under a new id, or mistyped in
-  `clients.json`, or nothing has been synced yet. The warning is
+  2026-12-24): it may have been deleted, recreated under a new id, or mistyped
+  in `clients.json`, hold no events (a reminders list), or not be synced yet.
+  The warning is
   `missing_calendar` with only a `calendarId`, as there is no name to give.
   Every tool carries it, `list_calendars` too, whatever calendars the request
   selects, and `stale` is then true. It names only the client's own allowlist

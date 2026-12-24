@@ -27,7 +27,7 @@ export interface McpDependencies {
 const FRESHNESS =
   "stale=true means the data may be out of date or incomplete (asOf says as of when), so do not treat a missing event as free time.";
 const MISSING =
-  "A missing_calendar warning names a calendar you are allowed to read that the broker cannot find, so its events are missing: tell the user. It was deleted, recreated or mistyped, or, if no calendar is listed at all, not synced yet.";
+  "A missing_calendar warning names a calendar you are allowed to read that the broker cannot find, so its events are missing: tell the user. It may have been deleted, recreated or mistyped, or not be synced yet.";
 const WARNINGS = `warnings name calendars with unreadable events or that were never synced: their events may be missing. ${MISSING}`;
 
 export function createMcpServer(

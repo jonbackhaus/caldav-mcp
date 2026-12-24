@@ -423,6 +423,12 @@ describe("an allowlisted calendar that is missing", () => {
     expect(found).toMatchObject({ stale: true, warnings: [missing] });
   });
 
+  it("is as unknown as any other when asked for", async () => {
+    await expect(
+      list({ calendarIds: ["/gone/"] }, ["/a/", "/gone/"]),
+    ).rejects.toThrow(new QueryError("unknown calendar"));
+  });
+
   it("comes after the warnings about calendars that are there", async () => {
     const { warnings } = await list({}, ["/gone/", "/b/"]);
     expect(warnings).toEqual([
@@ -437,7 +443,7 @@ describe("an allowlisted calendar that is missing", () => {
   });
 
   it.each([
-    ["every calendar exists", ["/a/"]],
+    ["every calendar exists", ["/a/", "/b/"]],
     ["there is no allowlist", undefined],
   ])("is not warned of if %s", async (_, allowed) => {
     const found = await list({ calendarIds: ["/a/"] }, allowed);
